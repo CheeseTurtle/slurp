@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#eee0c4">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Slurp!</title>
+<style>
+/*__CSS__*/
+</style>
+</head>
+<body>
+<canvas id="stage"></canvas>
+<div id="safe"></div>
+<div id="hudnote" role="status"></div>
+<div id="hud">
+  <button id="menu" aria-label="Menu"><i></i><i></i><i></i></button>
+  <button id="mute" aria-label="Sound"><span></span></button>
+</div>
+
+<section id="lobby" class="overlay">
+  <div class="sheet">
+    <h1>Slurp<em>!</em></h1>
+    <p class="sub">Vacuum up balls. First to fill any one tube wins.</p>
+    <div id="hostbox" class="hostbox only-host">
+      <canvas id="qr" width="8" height="8" role="img" aria-label="QR code that opens this game"></canvas>
+      <div class="hostinfo">
+        <p class="dim">Friends on this Wi-Fi: scan this, or type the code at this page</p>
+        <div id="code" class="code" aria-label="Game code"></div>
+        <div class="linkrow"><input id="linktxt" class="linktxt" readonly aria-label="Link to this game"><button id="copylink" class="chip">Copy link</button></div>
+        <p id="hostnote" class="dim" role="status"></p>
+      </div>
+    </div>
+    <div id="seats" class="seats"></div>
+    <div id="line" class="line"></div>
+    <p id="namemsg" class="msg" role="status"></p>
+    <p id="gstatus" class="gstatus only-guest" role="status"></p>
+    <div class="rowb not-guest"><button id="addbot" class="btn small">+ Add a bot</button><span id="count" class="dim"></span></div>
+    <div class="rowb not-guest"><button id="play" class="btn big">Play alone</button><button id="watch" class="btn only-solo">Watch bots play</button><button id="stophost" class="btn only-host">Stop hosting</button></div>
+    <div class="rowb only-guest"><button id="gseat" class="btn"></button><button id="gleave" class="btn">Leave game</button></div>
+    <div class="friends only-solo"><span class="dim">With friends on the same Wi-Fi</span><div class="rowb"><button id="hostbtn" class="btn">Host a game</button><button id="joinbtn" class="btn">Join a game</button></div></div>
+    <div class="rowb opts"><button id="hand" class="chip"></button><button id="snd" class="chip"></button><button id="others" class="chip not-solo"></button><button id="vib" class="chip"></button><button id="tunebtn" class="chip">Tuning</button></div>
+    <div class="rowb vol"><label for="vol" class="dim">Volume</label><input id="vol" type="range" min="0" max="1" step="0.05" aria-label="Volume"></div>
+    <p class="dim keys">Desktop: mouse drags · Space sucks · Shift shields · 1–5 cards · D draws · Esc cancels</p>
+  </div>
+</section>
+
+<section id="results" class="overlay">
+  <div class="sheet">
+    <h2 id="rtitle"></h2>
+    <div id="rseats" class="seats"></div>
+    <div id="rqueue" class="line"></div>
+    <p id="rstats" class="dim"></p>
+    <p id="rline" class="dim"></p>
+    <p id="rcount" class="count"></p>
+    <div class="rowb"><button id="again" class="btn big">Play again</button><button id="giveup" class="btn">Give up my spot</button><button id="takeback" class="btn big">Take my spot back</button></div>
+    <div class="rowb"><button id="rlobby" class="chip">Back to lobby</button><button id="rleave" class="chip">Leave game</button></div>
+  </div>
+</section>
+
+<section id="pause" class="overlay">
+  <div class="sheet narrow">
+    <h2 id="ptitle">Paused</h2>
+    <p id="pnote" class="dim"></p>
+    <div class="rowb col"><button id="resume" class="btn big">Resume</button><label class="dim volrow">Volume <input id="pvol" type="range" min="0" max="1" step="0.05" aria-label="Volume"></label><button id="pothers" class="chip not-solo"></button><button id="phand" class="btn">Swap hands</button><button id="pseat" class="btn not-solo"></button><button id="quit" class="btn">Leave to lobby</button><button id="pstop" class="btn only-host">Stop hosting</button></div>
+  </div>
+</section>
+
+<section id="join" class="overlay">
+  <div class="sheet narrow">
+    <h2>Join a game</h2>
+    <label class="field"><span>Game code</span><input id="jcode" class="codein" inputmode="text" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Game code"></label>
+    <label class="field"><span>Your name</span><input id="jname" placeholder="Captain" autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="go" aria-label="Your name"></label>
+    <p id="jmsg" class="msg" role="status"></p>
+    <div class="rowb col"><button id="jgo" class="btn big">Join</button><button id="jwatch" class="btn">Just watch</button><button id="jback" class="chip">Back</button></div>
+  </div>
+</section>
+
+<section id="note" class="overlay">
+  <div class="sheet narrow">
+    <h2 id="ntitle"></h2>
+    <p id="ntext" class="ntext" role="status"></p>
+    <div class="rowb col"><button id="nbtn1" class="btn big"></button><button id="nbtn2" class="btn"></button></div>
+  </div>
+</section>
+
+<aside id="tune">
+  <header><b>Tuning</b><span id="tuneinfo"></span><button id="tuneclose" class="chip x">×</button></header>
+  <div id="tunelist"></div>
+</aside>
+<div id="fail">Could not load the PixiJS renderer. Check your connection and reload.</div>
+
+<script>
+/*__JS__*/
+(function () {
+  var urls = ['https://cdnjs.cloudflare.com/ajax/libs/pixi.js/7.4.2/pixi.min.js', 'https://cdn.jsdelivr.net/npm/pixi.js@7.4.2/dist/pixi.min.js'];
+  function load(i) {
+    if (window.PIXI) return GAME.start();
+    if (i >= urls.length) { document.getElementById('fail').style.display = 'flex'; return; }
+    var s = document.createElement('script'); s.src = urls[i]; s.crossOrigin = 'anonymous';
+    s.onload = function () { if (window.PIXI) GAME.start(); else load(i + 1); }; s.onerror = function () { load(i + 1); };
+    document.head.appendChild(s);
+  }
+  load(0);
+})();
+</script>
+</body>
+</html>
