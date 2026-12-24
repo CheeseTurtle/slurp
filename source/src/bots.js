@@ -169,9 +169,9 @@ const BOT_LEVELS = {
      smart = how well targets and balls are judged, cards = card tempo, focus = how stubbornly it sticks to one
      colour, guard = how reliably it turns on whoever is about to win (gd), ammoEarly = appetite for ammo before
      anyone is a threat (1 = grab it all), firePull = seconds spent on a plunger pull. */
-  easy:   { speed: 45,  pause: 5.4, block: 0.08, aimErr: 0.55, wiggle: 0,   fireDelay: 3.2, contest: 0.1, smart: 0.3, cards: 0.4, focus: 0.9, guard: 0.7, ammoEarly: 0.8, firePull: 0.8 },
-  normal: { speed: 68,  pause: 4.8, block: 0.30, aimErr: 0.36, wiggle: 0.5, fireDelay: 2.0, contest: 0.3, smart: 0.6, cards: 0.7, focus: 0.9, guard: 0.75, ammoEarly: 0.5, firePull: 0.55 },
-  hard:   { speed: 95,  pause: 2.8, block: 0.45, aimErr: 0.20, wiggle: 1,   fireDelay: 1.2, contest: 0.5, smart: 0.9, cards: 1.0, focus: 1,   guard: 0.95, ammoEarly: 0.4, firePull: 0.4 },
+  easy:   { speed: 45,  pause: 6.2, block: 0.08, aimErr: 0.55, wiggle: 0,   fireDelay: 3.2, contest: 0.1, smart: 0.3, cards: 0.4, focus: 0.9, guard: 0.7, ammoEarly: 0.8, firePull: 0.8 },
+  normal: { speed: 68,  pause: 5.6, block: 0.30, aimErr: 0.36, wiggle: 0.5, fireDelay: 2.0, contest: 0.3, smart: 0.6, cards: 0.7, focus: 0.9, guard: 0.75, ammoEarly: 0.5, firePull: 0.55 },
+  hard:   { speed: 95,  pause: 3.4, block: 0.45, aimErr: 0.20, wiggle: 1,   fireDelay: 1.2, contest: 0.5, smart: 0.9, cards: 1.0, focus: 1,   guard: 0.95, ammoEarly: 0.4, firePull: 0.4 },
 };
 function makeBot(level, seed) {
   return { level: BOT_LEVELS[level] ? level : 'normal', seed: seed | 0 || 7, tgt: -1, think: 0, wait: 0.6 + (Math.abs(seed) % 10) / 8,

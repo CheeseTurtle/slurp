@@ -8,8 +8,8 @@ It is one static page (`index.html`). There is no server to run.
 
 ## How to play
 
-- **Vacuum:** drag the nozzle onto a ball, then hold **SUCK** with your other thumb. If someone else wants the same ball it is a tug of war: get closer, or wiggle.
-- **Cannon:** pull the plunger back, aim at a player, let go.
+- **Vacuum:** press anywhere outside your own tray and the nozzle follows your finger. Over a ball, hold **SUCK** with your other thumb. If someone else wants the same ball it is a tug of war: get closer, or wiggle.
+- **Cannon:** pull back anywhere on your own tray, aim at a player, let go.
 - **Shield:** hold **SHIELD** and point it at the incoming shot. Being shot at charges a mirror that sends shots back.
 - **Cards:** press and slide on the little fan of cards by the shield button; let go to play one.
 - Desktop: the mouse drags, Space sucks, Shift shields, 1–5 play cards, D draws, Esc cancels, P pauses.

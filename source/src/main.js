@@ -26,13 +26,9 @@ const GAME = (() => {
     for (const it of L.fan) if (Math.hypot(x - it.x, y - it.y) < 24 * u) return 'pick';
     if (mainPtr !== null) return null;
     if (ui.shield) return 'aim';
-    const P = L.P[me], dk = VIEW.dockAt(me), cn = VIEW.cannonAt(me);
-    if (Math.hypot(x - dk.x, y - dk.y) < 46 * u) return 'nozzle';
-    if (Math.abs(x - cn.x) < 34 * P.s + 8 && y > cn.y - 40 * P.s) return 'plunger';
-    if (Math.hypot(x - L.cx, y - L.cy) < L.R * 1.12) return 'nozzle';
-    if (y > P.y - 150 * P.s) return Math.abs(x - dk.x) < Math.abs(x - cn.x) ? 'nozzle' : 'plunger';
-    return 'aim';
+    return inTray(x, y) ? 'plunger' : 'nozzle';   // two big zones: my tray fires, everywhere else moves the nozzle
   }
+  function inTray(x, y) { const L = VIEW.L, P = L.P[VIEW.state.me]; return Math.abs(x - (P.x + 11 * P.s * L.hs)) < 118 * P.s + 6 && y > P.y - 143 * P.s; }   // the tray, and down to the edge of the screen
   function aimShield(x, y) { const b = VIEW.L.body; if (!b) return; ui.shieldAim = VIEW.phiOfPsi(clamp(Math.atan2(-(y - b.y), x - b.x), y > b.y ? (x > b.x ? 0.02 : Math.PI - 0.02) : 0.02, Math.PI - 0.02)); }
   function defaultAim() {
     const S = lastV, me = VIEW.state.me; if (!S) return; if (ui.aim >= 0 && ui.aim < S.n && ui.aim !== me) return;
@@ -56,12 +52,12 @@ const GAME = (() => {
     e.preventDefault(); const x = e.clientX, y = e.clientY, touch = e.pointerType !== 'mouse'; ui.touch = touch;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     const role = roleFor(x, y); if (!role || (role === 'aim' && !ui.shield)) { VIEW.tap(x, y); return; }   // even a touch that does nothing is acknowledged
-    const p = { role, sx: x, sy: y, x, y, touch, inPool: false }; ptr.set(e.pointerId, p);
+    const p = { role, sx: x, sy: y, x, y, touch }; ptr.set(e.pointerId, p);
     try { e.target.setPointerCapture(e.pointerId); } catch (err) { }
-    if (role === 'suck') { ui.suck = true; if (ui.shield) VIEW.say('Shield is up: let go of it to suck', x + 70 * VIEW.L.u * VIEW.L.hs, y - 60 * VIEW.L.u); else if (!ui.nozzle) { const d = VIEW.dockAt(VIEW.state.me); VIEW.say('Drag the nozzle onto a ball first', d.x - 40 * VIEW.L.u * VIEW.L.hs, d.y - 56 * VIEW.L.u); } }
+    if (role === 'suck') { ui.suck = true; if (ui.shield) VIEW.say('Shield is up: let go of it to suck', x + 70 * VIEW.L.u * VIEW.L.hs, y - 60 * VIEW.L.u); else if (!ui.nozzle) { const d = VIEW.dockAt(VIEW.state.me); VIEW.say('Hold a ball in the pool first', d.x - 40 * VIEW.L.u * VIEW.L.hs, d.y - 56 * VIEW.L.u); } }
     else if (role === 'shield') { ui.shield = true; AUDIO.play('shieldUp', 0.8); if (!touch) aimShield(ui.mx, ui.my); }
     else if (role === 'pick') { ui.pick.active = true; ui.pick.key = false; ui.pick.sel = pickAt(x, y); AUDIO.play('cardSelect', 0.8); }
-    else { mainPtr = e.pointerId; if (role === 'nozzle') { const L = VIEW.L; p.inPool = Math.hypot(x - L.cx, y - L.cy) < L.R * 1.12; ui.nozzle = true; } if (role === 'plunger') { ui.pulling = true; ui.pull = 0; defaultAim(); } onMove(e); }
+    else { mainPtr = e.pointerId; if (role === 'nozzle') ui.nozzle = true; if (role === 'plunger') { ui.pulling = true; ui.pull = 0; defaultAim(); } onMove(e); }
   }
   function onMove(e) {
     const x = e.clientX, y = e.clientY; if (e.pointerType === 'mouse') { ui.mx = x; ui.my = y; if (ui.shield && mainPtr === null && VIEW.L && VIEW.state.me >= 0) aimShield(x, y); }
@@ -70,8 +66,9 @@ const GAME = (() => {
     if (p.role === 'suck' || p.role === 'shield') return;
     if (ui.shield) { aimShield(x, y); if (p.role !== 'aim') return; }
     if (p.role === 'aim') { if (ui.shield) aimShield(x, y); return; }
+    if (p.role === 'plunger' && y < p.sy - 24 * u && !inTray(x, y)) { p.role = 'nozzle'; ui.pulling = false; ui.pull = 0; once.abort = true; ui.nozzle = true; }   // dragged up out of the tray: they wanted the nozzle
     if (p.role === 'nozzle') { // on touch the nozzle rides above the thumb so the ball stays visible
-      const off = p.touch ? (p.inPool ? 38 : 44 * clamp(Math.hypot(x - p.sx, y - p.sy) / 60, 0, 1)) * u : 0; ui.nx = x; ui.ny = y - off;
+      const off = p.touch ? 38 * u : 0; ui.nx = x; ui.ny = y - off;
     } else if (p.role === 'plunger') {
       const dx = x - p.sx, dy = y - p.sy, len = Math.hypot(dx, dy); ui.pull = clamp(len / (62 * u), 0, 1);
       if (len > 12 * u) { // slingshot: aim opposite the pull, generously snapped to a player
@@ -183,10 +180,10 @@ const GAME = (() => {
     let h = ''; const key = !ui.touch;
     if (me >= 0 && hint.step < 9 && V.phase === 'play') {
       const p = V.players[me];
-      if (hint.step === 0) { h = 'Drag the nozzle onto a ball'; if (ui.nozzle && !p.noz.docked) hint.step = 1; }
+      if (hint.step === 0) { h = 'Hold your ' + (key ? 'mouse button' : 'thumb') + ' over a ball'; if (ui.nozzle && !p.noz.docked) hint.step = 1; }
       else if (hint.step === 1) h = key ? 'Hold SPACE to suck' : 'Hold SUCK with your other thumb';
       else if (hint.step === 2) { if (p.ammo.length || p.loaded) hint.step = 3; else h = 'Caged balls are ammo: knock a ball loose and it is yours'; hint.t += dt; if (hint.t > 6) h = ''; }
-      else if (hint.step === 3) h = 'Pull the plunger back, let go to fire';
+      else if (hint.step === 3) h = 'Pull back on your tray, let go to fire';
       else if (hint.step === 4) { if (V.shots.some(s => s.to === me)) hint.step = 5; }
       else if (hint.step === 5) h = key ? 'Hold SHIFT, point at the arrow' : 'Hold SHIELD, aim at the arrow';
       else if (hint.step === 6) { h = 'Fill any one tube to win'; hint.t += dt; if (hint.t > 5) { hint.step = 9; store.set('hints', 'done'); } }

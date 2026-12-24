@@ -15,7 +15,7 @@ const CONFIG = {
   // vacuum
   suckRange: 30,        // nozzle must be this close to grab (world units; a ball is 8)
   suckTime: 0.9,        // seconds for a point-blank, uncontested pull of an ammo ball
-  tubeDrag: [1.5, 1.5, 1.5, 1.6, 1.8], // colour balls: pull-time multiplier by how many that tube already holds. Ammo is always x1, so it is the quick grab.
+  tubeDrag: [1.2, 1.2, 1.25, 1.4, 1.65], // colour balls: pull-time multiplier by how many that tube already holds. Ammo is always x1, so it is the quick grab.
   closeMin: 0.35,       // pull strength at the edge of range (1 = point blank)
   contest: 0.8,         // how much rival pulls cancel yours
   surgeMax: 1.2, surgeRef: 110, // nozzle speed (units/s) that gives a full surge
@@ -28,6 +28,7 @@ const CONFIG = {
   // cannon
   minPull: 0.1, fireCooldown: 0.45,
   shotTime: 1.25,       // flight time = reaction window
+  cardShotTime: 1.4,    // tossed cards spin a touch slower so you can read them
   splitAt: 0.42, splitPieceTime: 1.0,
   returnTime: 0.34,
   // shield
@@ -50,6 +51,8 @@ const CONFIG = {
   tubeKick: 3.2, tubeKickFourth: 5.0, tubeKickTime: 0.2, tubeSquash: 0.045,
   zoomAim: 0.5, zoomPool: 0.3, lensMag: 0.12, zoomRate: 9,
   jolt: 7, joltHeavy: 12, joltTime: 0.28, hitTextTime: 1.9, cannonDescTime: 3,
+  // played cards: how long the card takes to land and how long it stays; a global one lands, winds up, then bursts
+  cardLand: 0.28, cardStay: 1.35, globalStay: 2.5, globalWindup: 0.3, globalShake: 8, globalShakeOthers: 5, globalShakeTime: 0.5, globalFlash: 0.6,
   // bots
   botSpeedMul: 1.0, botPauseMul: 1.0,
   botGuardCrowd: 3,      // guarding is at full strength up to this many opponents, then thins out
@@ -371,7 +374,7 @@ function fire(S, p) {
   if (!L || p.cool > 0 || p.aim < 0 || p.aim === p.id || p.aim >= S.n) { ev(S, 'dry', { player: p.id, why: !L ? 'empty' : p.cool > 0 ? 'cool' : 'aim' }); return; }
   const pw = L.card ? null : POWERS[L.kind];
   const sh = { id: S.shotSeq++, from: p.id, to: p.aim, ball: L.ball, kind: L.kind, card: L.card, color: L.color, toColor: L.to, t: 0,
-    dur: C.shotTime / (pw ? pw.speed : 1), refl: false, piece: false, split: pw && pw.split ? pw.split : 0, o1: -1, o2: -1, oU: 0 };
+    dur: L.card ? C.cardShotTime : C.shotTime / (pw ? pw.speed : 1), refl: false, piece: false, split: pw && pw.split ? pw.split : 0, o1: -1, o2: -1, oU: 0 };
   if (L.card) p.loaded = null; else { p.ammo.shift(); S.balls[L.ball].state = SHOT; }
   p.cool = C.fireCooldown; S.lastAct = S.t; credit(S, p);
   S.shots.push(sh);

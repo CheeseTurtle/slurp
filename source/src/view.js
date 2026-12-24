@@ -6,7 +6,7 @@
 const VIEW = (() => {
   let app = null, T = null, L = null, V = null, ui = null;
   const lay = {}, texts = {}, INKN = 0x2c2637, FONT = 'ui-rounded, "SF Pro Rounded", "Nunito", "Segoe UI", system-ui, sans-serif';
-  const st = { me: -1, hand: 'R', aimZ: 0, poolZ: 0, time: 0, vp: [], wisps: [], parts: [], floats: [], hits: [], banners: [], minis: [], border: null, fx: {},
+  const st = { me: -1, hand: 'R', aimZ: 0, poolZ: 0, time: 0, vp: [], wisps: [], parts: [], floats: [], hits: [], banners: [], minis: [], held: [], release: [], amp: null, border: null, fx: {},
     bv: [], win: null, prevState: [], prevCol: [], fromTube: {}, reduced: false, haptics: true, othersQuiet: false, hint: '', cannonLabelT: 0, lastLoadedKey: '', seenShots: {}, watching: false, fps: 60 };
   const COLN = ['red', 'blue', 'yellow'];
   const colName = c => BALL_COLS[c] ? BALL_COLS[c].name : '';
@@ -72,7 +72,7 @@ const VIEW = (() => {
   }
 
   function reset(view, me) {
-    st.me = me; st.vp = []; st.wisps.length = 0; st.parts.length = 0; st.floats.length = 0; st.hits.length = 0; st.banners.length = 0; st.minis.length = 0; st.border = null; st.fx = {};
+    st.me = me; st.vp = []; st.wisps.length = 0; st.parts.length = 0; st.floats.length = 0; st.hits.length = 0; st.banners.length = 0; st.minis.length = 0; st.held = []; st.release = []; st.amp = null; if (app) { app.stage.position.set(0, 0); app.stage.scale.set(1); } st.border = null; st.fx = {};
     st.aimZ = 0; st.poolZ = 0; st.win = null; st.prevState = []; st.prevCol = []; st.fromTube = {}; st.seenShots = {}; st.cannonLabelT = 0; st.lastLoadedKey = '';
     for (let i = 0; i < view.n; i++) st.vp.push({ inten: [0, 0, 0].map(() => CONFIG.tubeIntensity[0]), kick: [null, null, null], akick: null, recoil: 0, flinch: 0, gulp: 0,
       jolt: null, cang: null, nx: 0, ny: 0, ndx: 0, ndy: -1, wash: null, soot: 0, tip: null, near: 0 });
@@ -99,7 +99,7 @@ const VIEW = (() => {
       const sideW = 110 * u, sMe0 = u * (portrait ? 1 : 0.76);
       const poolMul = 1 + CONFIG.zoomPool * k * pz - CONFIG.zoomAim * k * az;
       const oppMul = 1 + 0.75 * CONFIG.zoomAim * k * az - 0.5 * CONFIG.zoomPool * k * pz;
-      const meMul = 1 - 0.5 * CONFIG.zoomAim * k * az - 0.4 * CONFIG.zoomPool * k * pz;
+      const meMul = 1 - 0.5 * CONFIG.zoomAim * k * az;   // my tubes keep their size while I vacuum: that is when I need them
       const sMe = sMe0 * meMul;
       /* A phone on its side is too short to stack opponents, pool and my rack. There the opponents sit in one row along
          the top, the pool takes the main-thumb side at full height, and my rack stands beside it. */
@@ -211,8 +211,9 @@ const VIEW = (() => {
   }
   /* a played card gets the big banner only when it is mine or hits the whole table; other people's stay a small tag on their own station */
   function banner(card, who, global) {
-    if (!global && who !== st.me) { const old = st.minis.findIndex(m => m.who === who); if (old >= 0) st.minis.splice(old, 1); if (st.minis.length < 4) st.minis.push({ card, who, t: 0 }); return; }   // one tag per player
-    st.banners.push({ card, who, global, small: false, t: 0 }); if (st.banners.length > 2) st.banners.splice(1, 1);
+    if (!global && who !== st.me) { const old = st.minis.findIndex(m => m.who === who); if (old >= 0) st.minis.splice(old, 1); if (card === 'surge' && st.minis.length < 2) st.minis.push({ card, who, t: 0 }); return; }   // one tag per player
+    if (global) st.banners = st.banners.filter(b => b.global);   // a global card never waits behind an ordinary one
+    st.banners.push({ card, who, global, small: false, t: 0 }); if (st.banners.length > 2 && !global) st.banners.pop();
   }
   function say(str, x, y) { if (!L || st.me < 0) return; const c = cannonAt(st.me); const f = st.floats.find(f => f.str === str); if (f) { f.t = 0; return; } float(x === undefined ? c.x : x, y === undefined ? c.y - 52 * c.s : y, str, 0x6a6272, 12.5); }
   function tap(x, y) { if (L) ring(x, y, INKN, 13 * L.u, 0.22); }
@@ -222,7 +223,12 @@ const VIEW = (() => {
     const me = st.me;
     const panOf = id => (L.P[id] ? pan(L.P[id].x) : 0);
     let popBy = null; for (const e of V.events) if (e.type === 'pop') (popBy || (popBy = {}))[e.ball] = e.player;
-    for (const e of V.events) {
+    const rel = st.release; st.release = [];
+    for (const e of rel.length ? rel.concat(V.events) : V.events) {
+      if (e.global && !e.held) { // going global: the card lands first, then everything it does goes off together with the burst
+        if (e.type === 'card' || e.type === 'draw') { banner(e.card, e.player, true); try { AUDIO.play('cardPlay', 1, 0); } catch (err) { } }
+        st.held.push(Object.assign({}, e, { held: true })); continue;
+      }
       /* several phones in one room: each plays its own player's sounds and the big table-wide moments, not everyone's (st.othersQuiet) */
       const mineEv = me >= 0 && (e.type === 'arm' ? e.player === me : e.type === 'recolor' ? e.target === me : e.type === 'split' ? e.from === me || e.targets.indexOf(me) >= 0 : e.player === me || e.target === me || e.from === me || e.to === me);
       const hush = st.othersQuiet && !(mineEv || e.global || e.type === 'quake' || e.type === 'win');
@@ -264,8 +270,8 @@ const VIEW = (() => {
         case 'land': sfx('land', 0.4, L.cx); break;
         case 'load': sfx('cardLoad', e.player === me ? 1 : 0.3, L.P[e.player].x); break;
         case 'unload': sfx('cardDraw', e.player === me ? 0.7 : 0.15, L.P[e.player].x); break;
-        case 'card': banner(e.card, e.player, e.global); sfx(e.global ? 'globalCard' : 'cardPlay', 1, L.cx, 0, 'cardPlay'); if (CARDS[e.card].sound) sfx(CARDS[e.card].sound, e.global ? 1 : 0.7, L.cx); break;
-        case 'draw': if (e.bad) { banner(e.card, e.player, e.global); sfx('wipeout', e.player === me || e.global ? 1 : 0.4, L.cx); if (e.player === me) { jolt(me, CONFIG.joltHeavy, 0, 1, 3); buzz([30, 40, 60]); } }
+        case 'card': if (!e.held) banner(e.card, e.player, e.global); sfx(e.global ? 'globalCard' : 'cardPlay', 1, L.cx, 0, 'cardPlay'); if (CARDS[e.card].sound) sfx(CARDS[e.card].sound, e.global ? 1 : 0.7, L.cx); break;
+        case 'draw': if (e.bad) { if (!e.held) banner(e.card, e.player, e.global); sfx('wipeout', e.player === me || e.global ? 1 : 0.4, L.cx); if (e.player === me) { jolt(me, CONFIG.joltHeavy, 0, 1, 3); buzz([30, 40, 60]); } }
           else { sfx('cardDraw', e.player === me ? 1 : 0.15, L.P[e.player].x); if (e.player === me && e.card) float(L.shield.x + 20 * L.hs * L.u, L.shield.y - 96 * L.u, 'Drew ' + CARDS[e.card].name, INKN, 13); }
           break;
         case 'wipeout': for (const p of V.players) if (e.global || p.id === e.player) { const b = bodyAt(p.id); burst(b.x, b.y, 14, 0xb9b1c2, 110, 0.5, 9); st.vp[p.id].soot = 0.6; } break;
@@ -474,7 +480,7 @@ const VIEW = (() => {
         if (cont) { g1.lineStyle({ width: 1.4 * L.u, color: 0xffffff, alpha: 0.9 }); for (let k = 0; k < 3; k++) { const a = Math.random() * TAU, r1 = q.r * 1.1, r2 = q.r * (1.5 + Math.random() * 0.5); g1.moveTo(q.x + Math.cos(a) * r1, q.y + Math.sin(a) * r1); g1.lineTo(q.x + Math.cos(a + 0.25) * (r1 + r2) / 2, q.y + Math.sin(a + 0.25) * (r1 + r2) / 2); g1.lineTo(q.x + Math.cos(a) * r2, q.y + Math.sin(a) * r2); } }
         if (p.locked) { g1.lineStyle({ width: 2 * L.u, color: 0xffffff, alpha: 0.95, cap: PIXI.LINE_CAP.ROUND }); for (let k = 0; k < 4; k++) { const a = k * Math.PI / 2 + 0.5; g1.moveTo(q.x + Math.cos(a) * q.r * 1.35, q.y + Math.sin(a) * q.r * 1.35); g1.arc(q.x, q.y, q.r * 1.35, a, a + 0.55); } }
         g1.lineStyle(0);
-        const rate = (mineN ? 60 : 9) * (0.5 + p.suckF * 0.5) * (st.reduced ? 0.4 : 1);
+        const rate = (mineN ? 60 : 4) * (0.5 + p.suckF * 0.5) * (st.reduced ? 0.4 : 1);
         for (let k = Math.random() < (rate * dt) % 1 ? Math.floor(rate * dt) + 1 : Math.floor(rate * dt); k > 0; k--) { const a = Math.random() * TAU, r0 = q.r * (0.6 + Math.random() * 2.2); st.wisps.push({ i, sx: q.x + Math.cos(a) * r0, sy: q.y + Math.sin(a) * r0, t: 0, life: 0.22 + Math.random() * 0.2, col: mixInt(C.hex, 0xffffff, 0.35 + Math.random() * 0.4), sw: (Math.random() - 0.5) * 1.6, weak: false }); }
       } else if (fb && st.bv[fb.id]) { // tube full: a weak puff that fades and pulls nothing
         const q = st.bv[fb.id], rate = 22 * (p.puff / CONFIG.puffTime);
@@ -482,6 +488,7 @@ const VIEW = (() => {
       }
       if (vp.out > 0.02 || !p.noz.docked) {
         const pts = []; for (let k = 0; k <= 12; k++) { hosePoint(i, k / 12, tmp); pts.push(tmp.x, tmp.y); }
+        if (ropes[i]) ropes[i].alpha = mineN ? 1 : 0.6;
         if (!hose(i, pts, (mineN ? 12 : 10) * vp.ns, mixInt(hue, 0xffffff, mineN ? 0.25 : 0.08))) line3(g1, pts, (mineN ? 11 : 8) * vp.ns, mixInt(hue, 0xffffff, 0.35), 1);
       }
       if (mineN) spr(lay.s1, T.dock, dockAt(i).x, dockAt(i).y + 6 * vp.ns, vp.ns);
@@ -497,6 +504,11 @@ const VIEW = (() => {
     if (me >= 0 && ui && ui.nozzle && st.vp[me].out > 0.6) { // the ball my nozzle would take: a thin ring, grey when that tube is full
       const p = V.players[me]; let cb = p.target >= 0 ? V.balls[p.target] : null;
       if (!cb) { let bs = 1e9; for (const b of V.balls) { if (b.state !== POOL) continue; const d = Math.hypot(b.x - p.noz.x, b.y - p.noz.y); if (d > CONFIG.suckRange) continue; const s2 = d + (canTake(p, b) ? 0 : CONFIG.fullPenalty); if (s2 < bs) { bs = s2; cb = b; } } }
+      if (cb && st.bv[cb.id] && !isAmmo(cb)) { // five pips over the ball: how full my tube of this colour is
+        const q = st.bv[cb.id], u = L.u, n = p.tubes[cb.color].length, cap5 = CONFIG.tubeCap || 5, w = (cap5 * 10 + 8) * u, x0 = clamp(q.x - w / 2, 4, L.W - w - 4), y0 = q.y - q.r * 1.35 - 19 * u, g = lay.g3;
+        panel(g, x0, y0, w, 15 * u, 1);
+        for (let k = 0; k < cap5; k++) { const x = x0 + (9 + k * 10) * u, y = y0 + 7.5 * u; g.beginFill(INKN, k < n ? 1 : 0.22); g.drawCircle(x, y, 4.3 * u); g.endFill(); if (k < n) { g.beginFill(BALL_COLS[cb.color].hex, 1); g.drawCircle(x, y, 3.2 * u); g.endFill(); } }
+      }
       if (cb && st.bv[cb.id] && !p.locked) { const q = st.bv[cb.id], ok = canTake(p, cb), rr = q.r * 1.22; g2.lineStyle({ width: 3.2 * L.u, color: INKN, alpha: 0.5 }); g2.drawCircle(q.x, q.y, rr); g2.lineStyle({ width: 1.7 * L.u, color: ok ? 0xffffff : 0xb9b1a4, alpha: 1 }); g2.drawCircle(q.x, q.y, rr); g2.lineStyle(0); }
     }
     // airflow wisps
@@ -682,32 +694,50 @@ const VIEW = (() => {
 
   /* played cards get their moment: the card lands off-centre with who played it; a global one swells the border once */
   function drawBanners(dt) {
-    const b = st.banners[0], g3 = lay.g3, W = L.W, H = L.H, u = L.u; if (!b) { globalStrip(); return; }
-    b.t += dt; const dur = b.global ? 1.5 : 1.15; if (b.t > dur) { st.banners.shift(); return; }
-    const c = CARDS[b.card], e = Math.min(1, b.t / 0.22), ease = 1 - (1 - e) * (1 - e), out = clamp((dur - b.t) / 0.25, 0, 1);
+    const b = st.banners[0], g3 = lay.g3, W = L.W, H = L.H, u = L.u; amplify(dt); if (!b) { globalStrip(); return; }
+    b.t += dt; const C = CONFIG, dur = b.global ? C.globalStay : C.cardStay; if (b.t > dur) { st.banners.shift(); return; }
+    const c = CARDS[b.card], e = Math.min(1, b.t / C.cardLand), ease = 1 - (1 - e) * (1 - e), out = clamp((dur - b.t) / 0.28, 0, 1);
+    const boomAt = C.cardLand + C.globalWindup, wind = b.global ? clamp((b.t - C.cardLand) / C.globalWindup, 0, 1) : 0, after = b.global ? Math.max(0, b.t - boomAt) : 0;
     const tx = clamp(L.cx - 16 * u, 104 * u, W - 136 * u), ty = L.cy - L.R + 30 * u;
-    const sx = lerp(L.P[b.who] ? L.P[b.who].x : W / 2, tx - 78 * u, ease), sy = lerp(L.P[b.who] ? L.P[b.who].y : H, ty, ease) - Math.sin(e * Math.PI) * 40 * u;
-    const k = (b.small ? 0.7 : 1.0) * u * (1 + (1 - e) * 0.6);
-    if (!b.small) { const w = 232 * u; panel(g3, tx - 100 * u, ty - 22 * u, w, 44 * u, out * ease); }
-    spr(lay.s3, T['card_' + b.card], sx, sy, k, k * (st.reduced ? 1 : Math.cos((1 - ease) * 6)), -0.2 + (1 - ease) * 3, out);
-    if (!b.small) {
-      txt('bnm', (b.global ? 'Global ' + c.name.toLowerCase() + '!' : c.name + '!'), tx + 22 * u, ty - 7 * u, 15 * u, { alpha: out * ease });
-      txt('bns', (b.global && c.globalDesc ? c.globalDesc + ' · ' : '') + 'from ' + nameOf(b.who), tx + 22 * u, ty + 10 * u, 9.6 * u, { alpha: out * ease, bold: false });
+    if (b.global && !b.boom && b.t >= boomAt) { b.boom = true; st.release = st.held; st.held = []; if (!st.win) { st.amp = { t: 0, mine: b.who === st.me, col: c.tint, x: tx - 78 * u, y: ty }; if (b.who === st.me || st.me >= 0) buzz(b.who === st.me ? [50, 40, 110] : [40]); } }
+    // big = how far the amplified size has sprung out: overshoots a little, then settles
+    const big = b.boom ? (st.reduced ? 1 : 1 - Math.exp(-9 * after) * Math.cos(after * 17)) : 0, tr = wind > 0 && !b.boom && !st.reduced ? wind * 2.4 * u : 0;
+    const sx = lerp(L.P[b.who] ? L.P[b.who].x : W / 2, tx - 78 * u, ease) + Math.sin(b.t * 95) * tr, sy = lerp(L.P[b.who] ? L.P[b.who].y : H, ty, ease) - Math.sin(e * Math.PI) * 40 * u + Math.cos(b.t * 83) * tr;
+    const k = u * (1 + (1 - e) * 0.6) * (1 - wind * 0.12 * (b.boom ? 0 : 1) + big * 0.5);
+    const pw = (232 + 22 * big) * u, ph = (44 + 16 * big) * u; panel(g3, tx - (100 + 11 * big) * u, ty - ph / 2, pw, ph, out * ease);
+    if (after > 0 && after < 0.6 && !st.reduced) for (let q = 0; q < 2; q++) { const f = clamp((after - q * 0.1) / 0.5, 0, 1); if (f > 0 && f < 1) { g3.lineStyle((1 - f) * 9 * u, c.tint, (1 - f) * 0.9); g3.drawCircle(tx - 78 * u, ty, (20 + f * Math.max(W, H) * 0.55)); g3.lineStyle(0); } }   // its effect rolling out over the whole table
+    spr(lay.top, T['card_' + b.card], sx - big * 10 * u, sy, k, k * (st.reduced ? 1 : Math.cos((1 - ease) * 6)), -0.2 + (1 - ease) * 3, out);
+    if (b.boom) {
+      const p = 1 + (st.reduced ? 0 : 0.35 * Math.exp(-7 * after));
+      txt('bnm', c.name + ' goes GLOBAL!', tx + 38 * u, ty - 9 * u, Math.min(16, 158 / ((c.name.length + 13) * 0.6)) * u * p, { alpha: out, color: 0x9a3324 });
+      txt('bns', c.globalDesc, tx + 38 * u, ty + 8 * u, 10 * u, { alpha: out }); txt('bnw', 'from ' + nameOf(b.who), tx + 38 * u, ty + 21 * u, 8.6 * u, { alpha: out * 0.85, bold: false });
+    } else {
+      txt('bnm', c.name + '!', tx + 22 * u, ty - 7 * u, 15 * u, { alpha: out * ease });
+      txt('bns', 'from ' + nameOf(b.who), tx + 22 * u, ty + 10 * u, 9.6 * u, { alpha: out * ease, bold: false });
     }
-    if (b.global) { // one smooth swell and fade round the screen edge, in the card's own style
-      const a = Math.sin(clamp(b.t / dur, 0, 1) * Math.PI) * 0.8, w = 12 * u * (st.reduced ? 0.6 : 1), col = c.tint, sl = st.reduced ? 0 : b.t * 160;
+    if (b.boom) { // one smooth swell and fade round the screen edge, in the card's own style
+      const a = Math.sin(Math.pow(clamp(after / (dur - boomAt), 0, 1), 0.6) * Math.PI) * 0.9, w = 15 * u * (st.reduced ? 0.6 : 1), col = c.tint, sl = st.reduced ? 0 : b.t * 160;
       g3.beginFill(col, a * 0.5); g3.drawRect(0, 0, W, w); g3.drawRect(0, H - w, W, w); g3.drawRect(0, w, w, H - 2 * w); g3.drawRect(W - w, w, w, H - 2 * w); g3.endFill();
       g3.beginFill(0xffffff, a * 0.55);
       if (b.card === 'shuffle') for (let x = -80; x < W + 80; x += 80) { g3.drawRect(x + sl % 80, 0, 34, w); g3.drawRect(x + 80 - sl % 80, H - w, 34, w); }       // two bands sliding opposite ways
-      else if (b.card === 'wipeout') { const d = (b.t / dur) * W * 0.5; for (const s of [-1, 1]) { g3.drawRect(W / 2 + s * d - 20, 0, 40, w); g3.drawRect(W / 2 + s * d - 20, H - w, 40, w); } }  // dust sweeping outward
+      else if (b.card === 'wipeout') { const d = (after / (dur - boomAt)) * W * 0.5; for (const s of [-1, 1]) { g3.drawRect(W / 2 + s * d - 20, 0, 40, w); g3.drawRect(W / 2 + s * d - 20, H - w, 40, w); } }  // dust sweeping outward
       else for (let x = -60; x < W + 60; x += 60) { g3.drawCircle(x + sl % 60, w / 2, w * 0.36); g3.drawCircle(x + 60 - sl % 60, H - w / 2, w * 0.36); }               // the power running round the edge
       g3.endFill();
     }
   }
+  /* the burst when a card goes global: one flash that fades (never repeats) and a short shake with a small zoom kick; strongest for whoever played it */
+  function amplify(dt) {
+    const A = st.amp, C = CONFIG, S = app.stage; if (!A) return;
+    A.t += dt; const f = clamp(A.t / 0.42, 0, 1), s = clamp(A.t / C.globalShakeTime, 0, 1);
+    if (f < 1) { const a = C.globalFlash * (A.mine ? 1 : 0.7) * (st.reduced ? 0.35 : 1) * (1 - f) * (1 - f); lay.g3.beginFill(0xfffaf0, a); lay.g3.drawRect(-40, -40, L.W + 80, L.H + 80); lay.g3.endFill(); lay.g3.beginFill(A.col, a * 0.45); lay.g3.drawRect(-40, -40, L.W + 80, L.H + 80); lay.g3.endFill(); }
+    if (s >= 1 || st.reduced) { S.position.set(0, 0); S.scale.set(1); if (f >= 1) st.amp = null; return; }
+    const d = (1 - s) * (1 - s), amp = (A.mine ? C.globalShake : C.globalShakeOthers) * L.u * d, z = 1 + (A.mine ? 0.045 : 0.03) * d;   // the zoom also hides the table's edge while it shakes
+    S.scale.set(z); S.position.set(L.W / 2 * (1 - z) + Math.sin(A.t * 71) * amp, L.H / 2 * (1 - z) + Math.cos(A.t * 57 + 0.6) * amp * 0.8);
+  }
   function drawMinis(dt) { // someone else played a card: a small tag on their own station says what, and nothing else moves
     for (let k = st.minis.length - 1; k >= 0; k--) {
-      const m = st.minis[k]; m.t += dt; if (m.t > 1.6 || !L.P[m.who]) { st.minis.splice(k, 1); continue; }
-      const P = L.P[m.who], u = L.u, e = Math.min(1, m.t / 0.18), a = clamp((1.6 - m.t) / 0.3, 0, 1), nm = (P.me ? (m.text ? 'You: ' : '') : nameOf(m.who) + ' · ') + (m.text || CARDS[m.card].name), w0 = (nm.length * 6.4 + 34) * u, y = P.me ? P.y + 27 * P.s : Math.max(L.ins.t + 13 * u, P.y - 100 * P.s - 8 * u) + (1 - e) * 10 * u, x = P.me ? P.x - 45 * P.s * L.hs : clamp(P.x, w0 / 2 + 4, L.W - w0 / 2 - 4 - (y < L.ins.t + 54 * u ? 98 * u : 0));
+      const m = st.minis[k]; m.t += dt; if (m.t > 1.8 || !L.P[m.who]) { st.minis.splice(k, 1); continue; }
+      const P = L.P[m.who], u = L.u, e = Math.min(1, m.t / 0.22), a = clamp((1.8 - m.t) / 0.3, 0, 1), nm = (P.me ? (m.text ? 'You: ' : '') : nameOf(m.who) + ' · ') + (m.text || CARDS[m.card].name), w0 = (nm.length * 6.4 + 34) * u, y = P.me ? P.y + 27 * P.s : Math.max(L.ins.t + 13 * u, P.y - 100 * P.s - 8 * u) + (1 - e) * 10 * u, x = P.me ? P.x - 45 * P.s * L.hs : clamp(P.x, w0 / 2 + 4, L.W - w0 / 2 - 4 - (y < L.ins.t + 54 * u ? 98 * u : 0));
       const w = (nm.length * 6.4 + (m.card ? 34 : 16)) * u; panel(lay.g3, x - w / 2, y - 11 * u, w, 22 * u, a * 0.95);
       if (m.card) spr(lay.s3, T['card_' + m.card], x - w / 2 + 12 * u, y, 0.36 * u * (1 + (1 - e) * 0.5), undefined, -0.1, a); txt('mini' + k, nm, x + (m.card ? 9 : 0) * u, y, 10.5 * u, { alpha: a, color: m.card ? INKN : 0x9a3324 });
     }
