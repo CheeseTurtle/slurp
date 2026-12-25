@@ -2,8 +2,9 @@
 // packing round-trips, hidden information, hostile input, and the host's room logic over pretend links
 const fs = require('fs'), path = require('path');
 const src = ['sim.js', 'bots.js', 'qr.js', 'net.js'].map(f => fs.readFileSync(path.join(__dirname, 'src', f), 'utf8')).join('\n');
-const A = new Function(src + '\nreturn {CONFIG,CARDS,POWERS,POOL,HOSE,RET,makeRoom,addBot,joinHuman,startRound,finishRound,resolveResults,personState,sessionInputs,step,viewFor,choose,allAnswered,encodeSnap,decodeSnap,encodeInput,decodeInput,cleanEvent,netHost,netGuest,netName,cleanCode,roomCode,b64enc,b64dec,NET_CARDS,QR,EV_SPEC};')();
+const A = new Function(src + '\nreturn {CONFIG,CARDS,POWERS,POOL,HOSE,RET,makeRoom,addBot,joinHuman,startRound,finishRound,resolveResults,personState,sessionInputs,step,viewFor,choose,allAnswered,encodeSnap,decodeSnap,encodeInput,decodeInput,cleanEvent,netHost,netGuest,netName,cleanCode,roomCode,b64enc,b64dec,NET_CARDS,QR,EV_SPEC,setFeel,FEELS};')();
 const { CONFIG } = A; CONFIG.build = 'test';
+if (process.env.FEEL) { A.setFeel(process.env.FEEL); console.log('feel:', CONFIG.feel); }
 let fails = 0, checks = 0; const ok = (c, m) => { checks++; if (!c) { fails++; console.log('FAIL', m); process.exitCode = 1; } };
 let seed = 12345; const rnd = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; };
 
@@ -45,6 +46,16 @@ let seed = 12345; const rnd = () => { seed = (seed * 1103515245 + 12345) & 0x7ff
   const R = A.makeRoom('t', 5); for (let i = 0; i < 5; i++) A.addBot(R, 'normal'); const sess = A.startRound(R), S = sess.state; for (let i = 0; i < 900; i++) { A.step(S, A.sessionInputs(sess, null, 1 / 60), 1 / 60); S.events.length = 0; }
   const good = A.encodeSnap(A.viewFor(S, 1, true), { seq: 1, ms: 1, ack: 0, evk: 0 }); let acc = 0, rej = 0, thrown = 0;
   const G = A.netGuest({}); G.recv({ t: 'start', round: 1, n: 5, me: 1, names: ['a', 'b', 'c', 'd', 'e'], ctrl: [] }, 0);
+  { // the start message names the host's rules (feel); a guest takes only a name it knows
+    const g2 = A.netGuest({}); g2.recv({ t: 'start', round: 1, n: 3, me: 0, names: ['a', 'b', 'c'], ctrl: [], feel: 'new' }, 0); ok(g2.feel === 'new', 'guest reads the host feel');
+    g2.recv({ t: 'start', round: 2, n: 3, me: 0, names: ['a', 'b', 'c'], ctrl: [], feel: '__proto__' }, 0); ok(g2.feel === 'old', 'unknown feel falls back to old');
+    g2.recv({ t: 'start', round: 3, n: 3, me: 0, names: ['a', 'b', 'c'], ctrl: [] }, 0); ok(g2.feel === 'old', 'missing feel falls back to old');
+    const c = A.cleanEvent({ type: 'pop', player: 0, ball: 1, color: 0, kind: 'plain', contested: false, snap: true, chain: 3 }, 3, 30); ok(c && c.snap === true && c.chain === 3, 'pop keeps snap and chain');
+    ok(A.cleanEvent({ type: 'deal', player: 2, n: 1 }, 3, 30) !== null && A.cleanEvent({ type: 'deal', player: 9, n: 1 }, 3, 30) === null, 'deal event checked');
+    for (const f of ['old', 'new', 'newfull']) { A.setFeel(f); ok(CONFIG.feel === f && CONFIG.oneFinger === (f !== 'old') && CONFIG.cardsOn === (f !== 'new') && CONFIG.tubeCap === (f === 'new' ? 4 : 5), 'setFeel ' + f); }
+    A.setFeel('old', 'new'); ok(CONFIG.oneFinger === false && CONFIG.cardsOn === false && CONFIG.tubeCap === 4 && CONFIG.suckTime === A.FEELS.new.suckTime, 'guest keeps own controls, takes host rules');
+    A.setFeel(process.env.FEEL || 'old'); ok(process.env.FEEL === 'new' || process.env.FEEL === 'newfull' || (CONFIG.suckTime === 0.9 && CONFIG.cardsOn === true && CONFIG.tubeCap === 5 && CONFIG.zoomPool === 0.3), 'old feel restores every original value');
+  }
   for (let i = 0; i < 30000; i++) {
     let buf; const m = i % 4;
     if (m === 0) { buf = good.slice(0); const u = new Uint8Array(buf); for (let k = 0; k < 1 + (i % 5); k++) u[(rnd() * u.length) | 0] = (rnd() * 256) | 0; }

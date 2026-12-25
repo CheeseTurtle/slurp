@@ -135,7 +135,7 @@ function decodeInput(buf) {
 /* field kinds: P player, p player or -1, B ball, C colour, c colour or -1, K ball kind, Q power, k ball kind or 'card',
    D card or null, E card (required), b yes/no, n 0..99, i -1..99, u 0..1, A list of players, W short word */
 const EV_SPEC = {
-  pop: { player: 'P', ball: 'B', color: 'C', kind: 'K', contested: 'b' }, lost: { player: 'P', ball: 'B' }, lock: { player: 'P', ball: 'B' },
+  pop: { player: 'P', ball: 'B', color: 'C', kind: 'K', contested: 'b', snap: 'b', chain: 'n' }, deal: { player: 'P', n: 'n' }, lost: { player: 'P', ball: 'B' }, lock: { player: 'P', ball: 'B' },
   full: { player: 'P', color: 'C', ammo: 'b' }, retract: { player: 'P' }, deposit: { player: 'P', color: 'C', ammo: 'b', kind: 'K', count: 'n' },
   land: { ball: 'B', color: 'C' }, dry: { player: 'P', why: 'W' }, fire: { from: 'P', to: 'P', kind: 'k', card: 'D', color: 'c', toColor: 'c', shot: 'N' },
   split: { from: 'P', to: 'P', u: 'u', color: 'C', targets: 'A' }, hit: { target: 'P', from: 'P', kind: 'k', card: 'D', color: 'c', toColor: 'c', dud: 'b', piece: 'b', refl: 'b', n: 'n', gain: 'n' },
@@ -188,7 +188,7 @@ function netHost(R, opt) {
     for (const k in R.choices) (R.choices[k] === 'again' ? m.again : m.gave).push(+k);
     return extra ? Object.assign(m, extra) : m;
   }
-  function startMsg(id) { const S = R.session.state; return { t: 'start', round: R.round, n: S.n, me: seatOf(id), names: S.players.map(p => p.name), ctrl: S.players.map(p => p.ctrl) }; }
+  function startMsg(id) { const S = R.session.state; return { t: 'start', round: R.round, n: S.n, me: seatOf(id), names: S.players.map(p => p.name), ctrl: S.players.map(p => p.ctrl), feel: C.rules || C.feel }; }
   function syncNames() { const s = R.session; if (!s || R.phase !== 'round') return; s.state.players.forEach((p, k) => { const seat = R.seats.find(q => q.id === s.seatIds[k]); if (seat) p.name = seat.name; }); }
   /* Tell every device how the room stands now (and, mid-round, who sits where). */
   function sync(extra) {
@@ -401,6 +401,7 @@ function netGuest(on) {   // on: { welcome, no, room, start, results, hold, end,
       case 'start': { if (!isInt(m.n, C.minPlayers, C.maxPlayers) || !isInt(m.me, -1, m.n - 1) || !Array.isArray(m.names) || !Array.isArray(m.ctrl)) break;
         const fresh = m.round !== G.round || m.n !== G.n; G.round = isInt(m.round, 0, 1e9) ? m.round : 0; G.n = m.n; if (m.me !== G.me) G.pred = null; G.me = m.me;
         G.names = []; G.ctrl = []; for (let i = 0; i < m.n; i++) { G.names.push(netName(m.names[i]) || '?'); G.ctrl.push(m.ctrl[i] === 'bot' ? 'bot' : 'human'); }
+        G.feel = typeof m.feel === 'string' && Object.prototype.hasOwnProperty.call(FEELS, m.feel) ? m.feel : 'old';   // the host's rules: my own controls stay as I chose them
         if (fresh) { resetRound(); G.res = null; } on.start && on.start(fresh); return; }
       case 'ev': { if (!Array.isArray(m.e) || m.e.length > 400 || !isInt(m.i, 0, 1e9)) break; const nb = G.snaps.length ? G.snaps[G.snaps.length - 1].balls.length : 250;
         for (let j = 0; j < m.e.length; j++) { const e = cleanEvent(m.e[j], G.n, nb); if (e) { G.evq.push({ i: (m.i + j) & 0xffff, e, at: now }); G.stats.evs++; } else G.stats.badMsg++; } return; }

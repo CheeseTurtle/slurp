@@ -1,9 +1,10 @@
 // headless bot-only rounds: node simtest.js [rounds]
 const fs = require('fs'), path = require('path');
 const src = ['sim.js', 'bots.js'].map(f => fs.readFileSync(path.join(__dirname, 'src', f), 'utf8')).join('\n');
-const api = new Function(src + '\nreturn {CONFIG,POWERS,CARDS,BOT_LEVELS,frontAngle,createGame,step,auditBalls,makeRoom,addBot,removeBot,joinHuman,leaveRoom,canStart,makeSession,sessionInputs,seatToBot,setBotLevel,setName,seatQueued,startRound,finishRound,choose,allAnswered,resolveResults,humanCount,joinWatcher,joinLine,leaveLine,personState,giveUpSeat,viewFor,POOL};')();
+const api = new Function(src + '\nreturn {CONFIG,POWERS,CARDS,BOT_LEVELS,frontAngle,createGame,step,auditBalls,makeRoom,addBot,removeBot,joinHuman,leaveRoom,canStart,makeSession,sessionInputs,seatToBot,setBotLevel,setName,seatQueued,startRound,finishRound,choose,allAnswered,resolveResults,humanCount,joinWatcher,joinLine,leaveLine,personState,giveUpSeat,viewFor,POOL,setFeel,FEELS};')();
 const { CONFIG, makeRoom, addBot, makeSession, sessionInputs, step, auditBalls } = api;
 const rounds = +process.argv[2] || 40;
+if (process.env.FEEL) { api.setFeel(process.env.FEEL); console.log('feel:', CONFIG.feel); }   // FEEL=new node simtest.js runs every round under the new-feel rules
 function run(n, level, seed, opts = {}) {
   const L = makeRoom('t', seed); for (let i = 0; i < n; i++) addBot(L, Array.isArray(level) ? level[i % level.length] : level);
   if (opts.human) { L.seats[0].type = 'human'; }
@@ -138,8 +139,18 @@ const assert = (c, m) => { if (!c) { console.log('ROOM FAIL', m); fails++; proce
   api.startRound(R); api.finishRound(R); api.choose(R, me.id, 'again'); const r2 = api.resolveResults(R);
   assert(api.personState(R, w.seat.id) === 'watching' && api.personState(R, me.id) === 'playing' && r2.swaps.length === 1, 'countdown expiry -> watching only');
 }
+if (CONFIG.feel === 'new') { // Simple: nothing but vacuum, four-ball tubes and plain knock ammo ever appears
+  const R = api.makeRoom('s', 5); for (let i = 0; i < 4; i++) api.addBot(R, 'normal'); const S = api.startRound(R).state, sess = R.session; let bad = '', n = 0;
+  while (S.phase === 'play' && S.t < 600) { step(S, sessionInputs(sess, null, 1 / 60), 1 / 60);
+    for (const e of S.events) { n++; if (['card', 'draw', 'deal', 'load', 'drawReady', 'mirror', 'mirrorReady', 'split', 'recolor', 'supercharge', 'shuffle', 'wipeout', 'backfire', 'abduct', 'surge'].indexOf(e.type) >= 0) bad = e.type; if (e.type === 'arm' && e.kind !== 'knock') bad = 'arm ' + e.kind; }
+    S.events.length = 0; for (const p of S.players) if (p.cards.length || p.draws || p.mirror > 0 || p.meter > 0) bad = 'hand/mirror'; }
+  assert(!bad && n > 20, 'Simple: no cards, powers or mirror (' + bad + ')'); assert(S.phase === 'over' && S.players[S.winner].tubes.some(t => t.length === 4), 'Simple: a tube of four wins');
+  api.setFeel('newfull'); console.log('Simple checks done; the rule unit tests below exercise cards, powers and five-ball tubes, so they run under newfull');
+}
 { // viewFor hides other hands and the seed
   const R = api.makeRoom('v', 77); api.joinHuman(R, 'Sam'); api.addBot(R); api.addBot(R); const S = api.startRound(R).state;
+  while (S.players[0].cards.length < CONFIG.startCards && S.t < 200) step(S, [], 1 / 60);   // new feel deals the cards a little into the round: wait for the full hand
+  S.events.length = 0;
   S.events.push({ type: 'draw', player: 1, card: 'surge', bad: false }, { type: 'draw', player: 1, card: 'wipeout', bad: true }, { type: 'draw', player: 0, card: 'abduct', bad: false });
   S.players[2].loaded = 'backfire';
   const v0 = api.viewFor(S, 0), vs = api.viewFor(S, -1), js0 = JSON.stringify(v0), jss = JSON.stringify(vs);

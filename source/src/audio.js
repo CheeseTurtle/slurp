@@ -171,6 +171,8 @@ const AUDIO = (() => {
     /* ---- vacuum & balls ---- */
     lock() { N('highpass', 4200, 0, 0.7, 0.008, 0.5, 0, 0.0008); T('sine', 2100, 1750, 0.032, 0.42, 0, 0.001); T('sine', 3170, 0, 0.016, 0.16, 0, 0.001); },
     pop(n, o) {
+      if (o.chain > 1) V.rv = Math.pow(2, Math.min(o.chain - 1, 5) * 2 / 12);   // a run of pops climbs a whole tone each time
+      if (o.snap) { T('sine', 1500, 2600, 0.045, 0.3, 0, 0.001); N('highpass', 5200, 0, 0.8, 0.03, 0.3, 0, 0.0008); }   // a yanked ball leaves with a snap
       T('sine', 600, 150, 0.12, 0.72, 0, 0.002, { sw: 0.45 }); T('triangle', 300, 118, 0.075, 0.26, 0, 0.002);
       N('bandpass', 3300, 1500, 1.2, 0.035, 0.46, 0, 0.0008); N('bandpass', 1900, 480, 2, 0.15, 0.17, 0.008, 0.008);
       T('sine', 930, 1560, 0.055, 0.15, 0.04, 0.004);
@@ -461,7 +463,8 @@ const AUDIO = (() => {
       const who = e.player !== undefined ? e.player : e.target !== undefined ? e.target : e.from;
       const mine = who === me, lv = mine ? 1 : OTHER, p = pn(who);
       switch (e.type) {
-        case 'pop': play('pop', lv, p, 0, { contested: e.contested }); break;
+        case 'pop': play('pop', lv, p, 0, { contested: e.contested, chain: e.chain, snap: e.snap }); break;
+        case 'deal': if (mine) play('cardDraw', 0.8); break;
         case 'lost': if (mine) play('lost', 0.8); break;
         case 'lock': if (mine) play('lock', 0.8); break;
         case 'full': if (mine) play('full', 1); break;

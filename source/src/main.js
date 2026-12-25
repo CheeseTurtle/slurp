@@ -11,7 +11,7 @@ const GAME = (() => {
   let HN = null, GN = null, glink = null, lastV = null, lastRes = null, lobbyDirty = false, wl = null, netT = 0, pingT = 0, inT = 0, gOver = false, hostCode = '', hostWarn = '', myIdSolo = -1;
   const gs = { state: 'idle', code: '', name: '', want: 'play', since: 0, timer: 0 };
   let myId = -1, watching = false, paused = false, overT = -1, last = 0, started = false, stats = [], avatarURL = {}, countdownShown = -1, swapBusy = 0;
-  const ui = { nozzle: false, nx: 0, ny: 0, suck: false, shield: false, shieldAim: Math.PI / 2, pulling: false, pull: 0, aim: -1, pick: { active: false, sel: -1, key: false }, touch: false, keys: false, mx: 0, my: 0 };
+  const ui = { nozzle: false, nx: 0, ny: 0, suck: false, suckBtn: false, shield: false, shieldAim: Math.PI / 2, pulling: false, pull: 0, aim: -1, pick: { active: false, sel: -1, key: false }, touch: false, keys: false, mx: 0, my: 0 };
   const once = { card: -1, draw: false, unload: false, abort: false };
   const ptr = new Map(); let mainPtr = null;
   const hint = { step: store.get('hints', '') === 'done' ? 9 : 0, t: 0, shotsAtMe: 0 };
@@ -21,17 +21,24 @@ const GAME = (() => {
   /* ---------------- pointer input ---------------- */
   function roleFor(x, y) {
     const L = VIEW.L, u = L.u, me = VIEW.state.me; if (me < 0 || !L.suck) return null;
-    if (Math.hypot(x - L.suck.x, y - L.suck.y) < L.suck.r * 1.22) return 'suck';
+    if (L.suck.r > 0 && Math.hypot(x - L.suck.x, y - L.suck.y) < L.suck.r * 1.22) return 'suck';
     if (Math.hypot(x - L.shield.x, y - L.shield.y) < L.shield.r * 1.15) return ui.pick.active ? null : 'shield';
     for (const it of L.fan) if (Math.hypot(x - it.x, y - it.y) < 24 * u) return 'pick';
     if (mainPtr !== null) return null;
     if (ui.shield) return 'aim';
+    if (CONFIG.dockGrab) { const d = VIEW.dockAt(me); if (Math.hypot(x - d.x, y - d.y) < 30 * u) return 'nozzle'; }   // taking hold of the parked nozzle is not a plunger pull
     return inTray(x, y) ? 'plunger' : 'nozzle';   // two big zones: my tray fires, everywhere else moves the nozzle
   }
   function inTray(x, y) { const L = VIEW.L, P = L.P[VIEW.state.me]; return Math.abs(x - (P.x + 11 * P.s * L.hs)) < 118 * P.s + 6 && y > P.y - 143 * P.s; }   // the tray, and down to the edge of the screen
-  function aimShield(x, y) { const b = VIEW.L.body; if (!b) return; ui.shieldAim = VIEW.phiOfPsi(clamp(Math.atan2(-(y - b.y), x - b.x), y > b.y ? (x > b.x ? 0.02 : Math.PI - 0.02) : 0.02, Math.PI - 0.02)); }
+  function aimShield(x, y) { const b = VIEW.L.body; if (!b || CONFIG.shieldAuto) return; ui.shieldAim = VIEW.phiOfPsi(clamp(Math.atan2(-(y - b.y), x - b.x), y > b.y ? (x > b.x ? 0.02 : Math.PI - 0.02) : 0.02, Math.PI - 0.02)); }
   function defaultAim() {
-    const S = lastV, me = VIEW.state.me; if (!S) return; if (ui.aim >= 0 && ui.aim < S.n && ui.aim !== me) return;
+    const S = lastV, me = VIEW.state.me; if (!S) return;
+    if (CONFIG.smartAim) { // each pull starts on whoever this shot would hurt most; sliding sideways still changes it
+      const Ld = loadedShot(S, S.players[me]); let best = -1, bv = -1;
+      for (const p of S.players) if (p.id !== me) { let m = 0; for (const t of p.tubes) m = Math.max(m, t.length); const v = Ld && !Ld.card && Ld.kind !== 'split' && Ld.color >= 0 ? p.tubes[Ld.color].length * 10 + m : m; if (v > bv) { bv = v; best = p.id; } }
+      ui.aim = best; return;
+    }
+    if (ui.aim >= 0 && ui.aim < S.n && ui.aim !== me) return;
     let best = -1, bv = -1; for (const p of S.players) if (p.id !== me) { let m = 0; for (const t of p.tubes) m = Math.max(m, t.length); if (m > bv) { bv = m; best = p.id; } } ui.aim = best;
   }
   function pickAt(x, y) {
@@ -54,7 +61,7 @@ const GAME = (() => {
     const role = roleFor(x, y); if (!role || (role === 'aim' && !ui.shield)) { VIEW.tap(x, y); return; }   // even a touch that does nothing is acknowledged
     const p = { role, sx: x, sy: y, x, y, touch }; ptr.set(e.pointerId, p);
     try { e.target.setPointerCapture(e.pointerId); } catch (err) { }
-    if (role === 'suck') { ui.suck = true; if (ui.shield) VIEW.say('Shield is up: let go of it to suck', x + 70 * VIEW.L.u * VIEW.L.hs, y - 60 * VIEW.L.u); else if (!ui.nozzle) { const d = VIEW.dockAt(VIEW.state.me); VIEW.say('Hold a ball in the pool first', d.x - 40 * VIEW.L.u * VIEW.L.hs, d.y - 56 * VIEW.L.u); } }
+    if (role === 'suck') { ui.suckBtn = ui.suck = true; if (ui.shield) VIEW.say('Shield is up: let go of it to suck', x + 70 * VIEW.L.u * VIEW.L.hs, y - 60 * VIEW.L.u); else if (!ui.nozzle) { const d = VIEW.dockAt(VIEW.state.me); VIEW.say('Hold a ball in the pool first', d.x - 40 * VIEW.L.u * VIEW.L.hs, d.y - 56 * VIEW.L.u); } }
     else if (role === 'shield') { ui.shield = true; AUDIO.play('shieldUp', 0.8); if (!touch) aimShield(ui.mx, ui.my); }
     else if (role === 'pick') { ui.pick.active = true; ui.pick.key = false; ui.pick.sel = pickAt(x, y); AUDIO.play('cardSelect', 0.8); }
     else { mainPtr = e.pointerId; if (role === 'nozzle') ui.nozzle = true; if (role === 'plunger') { ui.pulling = true; ui.pull = 0; defaultAim(); } onMove(e); }
@@ -80,11 +87,11 @@ const GAME = (() => {
   }
   function onUp(e) {
     const p = ptr.get(e.pointerId); if (!p) return; ptr.delete(e.pointerId);
-    if (p.role === 'suck') ui.suck = false; else if (p.role === 'shield') { ui.shield = false; AUDIO.play('shieldDown', 0.6); }
+    if (p.role === 'suck') ui.suckBtn = ui.suck = false; else if (p.role === 'shield') { ui.shield = false; AUDIO.play('shieldDown', 0.6); }
     else if (p.role === 'pick') { if (ui.pick.active && ui.pick.sel >= 0 && e.type !== 'pointercancel') usePick(ui.pick.sel); else AUDIO.play('cardCancel', 0.8); ui.pick.active = false; ui.pick.sel = -1; }
     else { if (mainPtr === e.pointerId) mainPtr = null; if (p.role === 'nozzle') ui.nozzle = false; if (p.role === 'plunger') { ui.pulling = false; if (e.type === 'pointercancel') { ui.pull = 0; once.abort = true; } } }
   }
-  function releaseAll() { if (ui.pulling) once.abort = true; ptr.clear(); mainPtr = null; ui.nozzle = ui.suck = ui.shield = ui.pulling = false; ui.pull = 0; ui.pick.active = false; ui.pick.sel = -1; }   // a pause or a lost touch never fires the cannon
+  function releaseAll() { if (ui.pulling) once.abort = true; ptr.clear(); mainPtr = null; ui.nozzle = ui.suck = ui.suckBtn = ui.shield = ui.pulling = false; ui.pull = 0; ui.pick.active = false; ui.pick.sel = -1; }   // a pause or a lost touch never fires the cannon
   function onKey(e, down) {
     const tag = e.target && e.target.tagName; if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;   // typing a name must not play the game
     const k = e.key;
@@ -94,7 +101,7 @@ const GAME = (() => {
     if (down && overT > 0.6) { overT = 9; return; }
     if (down && (k === 'p' || k === 'P')) { setPaused(!paused); return; }
     if (paused || VIEW.state.me < 0) return;
-    if (k === ' ' || k === 'Spacebar') { ui.suck = down; ui.keys = true; e.preventDefault(); AUDIO.unlock(); }
+    if (k === ' ' || k === 'Spacebar') { ui.suckBtn = ui.suck = down; ui.keys = true; e.preventDefault(); AUDIO.unlock(); }
     else if (k === 'Shift') { if (ui.shield !== down) AUDIO.play(down ? 'shieldUp' : 'shieldDown', down ? 0.8 : 0.6); ui.shield = down; ui.keys = true; if (down) aimShield(ui.mx, ui.my); }
     else if (k === 'Escape') { if (down) { if (ui.pick.active) { ui.pick.active = false; ui.pick.sel = -1; AUDIO.play('cardCancel', 0.8); } else once.unload = true; } }
     else if ((k >= '1' && k <= '9') || k === 'd' || k === 'D' || k === '0') {
@@ -105,11 +112,21 @@ const GAME = (() => {
     }
   }
 
+  /* inputs worked out from the touches each frame. New feel: a nozzle in the pool always sucks, and the shield faces the next shot by itself. */
+  function derive() {
+    if (CONFIG.oneFinger) ui.suck = ui.suckBtn || ui.nozzle;   // old feel: ui.suck is simply the SUCK button or Space, as it always was
+    if (CONFIG.shieldAuto && ui.shield && lastV && VIEW.state.me >= 0) {
+      const me = VIEW.state.me; let best = null, bl = 1e9;
+      for (const sh of lastV.shots) if (sh.to === me && !sh.split) { const left = (1 - sh.t) * (sh.dur || 1); if (left < bl) { bl = left; best = sh; } }
+      if (best) ui.shieldAim = frontAngle(lastV.n, me, best.from);
+    }
+  }
   /* ---------------- frame loop ---------------- */
   function frame(now) {
     requestAnimationFrame(frame);
     let dt = (now - last) / 1000; last = now; if (!(dt > 0)) return; dt = Math.min(dt, 0.05);
     if (mode !== 'solo') netTick(now);
+    derive();
     if (mode === 'guest') { guestFrame(now, dt); return; }
     const sess = room.session; if (!sess) return;
     const S = sess.state, me = meIndex(), frozen = paused && mode === 'solo';   // a hosted game never stops for a menu
@@ -180,13 +197,13 @@ const GAME = (() => {
     let h = ''; const key = !ui.touch;
     if (me >= 0 && hint.step < 9 && V.phase === 'play') {
       const p = V.players[me];
-      if (hint.step === 0) { h = 'Hold your ' + (key ? 'mouse button' : 'thumb') + ' over a ball'; if (ui.nozzle && !p.noz.docked) hint.step = 1; }
-      else if (hint.step === 1) h = key ? 'Hold SPACE to suck' : 'Hold SUCK with your other thumb';
-      else if (hint.step === 2) { if (p.ammo.length || p.loaded) hint.step = 3; else h = 'Caged balls are ammo: knock a ball loose and it is yours'; hint.t += dt; if (hint.t > 6) h = ''; }
+      if (hint.step === 0) { h = CONFIG.oneFinger ? 'Press on a ball and hold: it comes to you' : 'Hold your ' + (key ? 'mouse button' : 'thumb') + ' over a ball'; if (ui.nozzle && !p.noz.docked) hint.step = 1; }
+      else if (hint.step === 1) h = CONFIG.oneFinger ? (CONFIG.yank ? 'Keep holding… then tug away to pop it early' : 'Keep holding: it pops in') : key ? 'Hold SPACE to suck' : 'Hold SUCK with your other thumb';
+      else if (hint.step === 2) { if (p.ammo.length || p.loaded) hint.step = 3; else h = CONFIG.onlyKnock ? 'Caged balls are ammo for your cannon' : 'Caged balls are ammo: knock a ball loose and it is yours'; hint.t += dt; if (hint.t > 6) h = ''; }
       else if (hint.step === 3) h = 'Pull back on your tray, let go to fire';
       else if (hint.step === 4) { if (V.shots.some(s => s.to === me)) hint.step = 5; }
-      else if (hint.step === 5) h = key ? 'Hold SHIFT, point at the arrow' : 'Hold SHIELD, aim at the arrow';
-      else if (hint.step === 6) { h = 'Fill any one tube to win'; hint.t += dt; if (hint.t > 5) { hint.step = 9; store.set('hints', 'done'); } }
+      else if (hint.step === 5) h = CONFIG.shieldAuto ? (key ? 'Hold SHIFT to block the shot' : 'Hold SHIELD to block the shot') : key ? 'Hold SHIFT, point at the arrow' : 'Hold SHIELD, aim at the arrow';
+      else if (hint.step === 6) { h = 'Fill any one tube to win'; hint.t += dt; if (hint.t > 5) { hint.step = 9; store.set('hints.' + myFeel, 'done'); } }
     }
     VIEW.state.hint = h;
   }
@@ -488,6 +505,7 @@ const GAME = (() => {
     const code = gs.code, name = gs.name, want = gs.want; leaveGame(true); joinOpen(code); $('jname').value = name; netFail(why === 'name' ? 'bad' : why, () => joinGo(code, name, want));
   }
   function gStart(fresh) {
+    if (GN && GN.feel) setFeel(feelKey(), GN.feel);   // I keep my own controls; the rules are the host's
     if (fresh) { stats = []; for (let i = 0; i < CONFIG.maxPlayers; i++) stats.push({ pops: 0, shots: 0, hits: 0, blocks: 0 }); hint.shotsAtMe = 0; ui.aim = -1; paused = false; releaseAll(); lastRes = null; AUDIO.play('start', 0.9); }
     guestScreen();
   }
@@ -521,6 +539,7 @@ const GAME = (() => {
     const code = gs.code, name = gs.name, want = gs.want; leaveGame(true); joinOpen(code); $('jname').value = name; netFail(why, () => joinGo(code, name, want));   // "Back" lands on the join sheet, code still there to correct
   }
   function leaveGame(quiet) { // back to my own table
+    setFeel(feelKey());   // my own rules again
     gs.dial = (gs.dial || 0) + 1; clearTimeout(gs.timer); const l = glink; glink = null;
     if (l && l.open && !quiet) l.send({ t: 'bye' });
     gs.state = 'idle'; gs.since = 0; setTimeout(() => { if (gs.state === 'idle' && mode !== 'host') LINK.stop(); }, 350);
@@ -529,11 +548,26 @@ const GAME = (() => {
     noteOff(); renderLobby(undefined, true); show('lobby');
   }
 
-  const TUNE = [['suckTime', 0.2, 2, 0.02], ['contest', 0, 1, 0.05], ['suckRange', 10, 60, 1], ['lockTime', 0, 1.5, 0.05], ['lockBreak', 20, 120, 2], ['surgeMax', 0, 3, 0.1], ['hoseTime', 0.15, 1.2, 0.05],
+  const TUNE = [['suckTime', 0.2, 2, 0.02], ['yankAt', 0.2, 1, 0.05], ['yankSpeed', 20, 300, 5], ['chainBoost', 0, 0.4, 0.02], ['contest', 0, 1, 0.05], ['suckRange', 10, 60, 1], ['lockTime', 0, 1.5, 0.05], ['lockBreak', 20, 120, 2], ['surgeMax', 0, 3, 0.1], ['hoseTime', 0.15, 1.2, 0.05],
     ['shotTime', 0.5, 3, 0.05], ['fireCooldown', 0, 2, 0.05], ['shieldArc', 0.1, 1, 0.05], ['meterPerShot', 0.02, 1, 0.005], ['mirrorTime', 0.5, 8, 0.25],
     ['armBasePerSec', 0, 3, 0.05], ['armPerPlayerPerSec', 0, 0.6, 0.01], ['armOnReturn', 0, 1, 0.02], ['poolAmmoMaxFrac', 0.05, 0.9, 0.01], ['ballsPerColorPerPlayer', 1, 5, 0.25], ['startCards', 0, 5, 1], ['cardEarn', 1, 12, 1], ['superTime', 3, 40, 1],
     ['botSpeedMul', 0.3, 2.5, 0.05], ['botPauseMul', 0.2, 3, 0.05], ['zoomAim', 0, 0.9, 0.05], ['zoomPool', 0, 0.8, 0.05], ['lensMag', 0, 0.5, 0.01], ['tubeKick', 0, 10, 0.2], ['jolt', 0, 20, 0.5], ['resultsCountdown', 3, 60, 1]];
   let tuneOpen = false;
+  /* "Try: new feel / old feel": one switch for everything in FEELS (sim.js). Remembered on this device. */
+  let myFeel = 'new', myGame = 'simple';
+  const feelKey = () => myFeel === 'old' ? 'old' : myGame === 'full' ? 'newfull' : 'new';
+  function chooseFeel(name, game, quiet) {
+    if (room.phase === 'round') return;
+    myFeel = name === 'old' ? 'old' : 'new'; if (game) myGame = game === 'full' ? 'full' : 'simple';
+    setFeel(feelKey(), mode === 'guest' && GN && GN.feel ? GN.feel : undefined); store.set('feel', myFeel); store.set('game', myGame);
+    $('feelnew').classList.toggle('sel', myFeel === 'new'); $('feelold').classList.toggle('sel', myFeel === 'old');
+    $('gamerow').style.display = myFeel === 'new' ? '' : 'none'; $('gsimple').classList.toggle('sel', myGame === 'simple'); $('gfull').classList.toggle('sel', myGame === 'full');
+    $('feelnote').textContent = myFeel === 'old' ? 'The full game as it was: SUCK button, aimed shield, cards and powers.' : myGame === 'simple' ? 'Press a ball and hold. Fill a tube of 4. Caged balls are ammo. Nothing else.' : 'New controls, with cards, power balls and the mirror back on.';
+    const kp = document.querySelector('.keys'); if (kp) kp.textContent = myFeel === 'new' ? (myGame === 'simple' ? 'Desktop: hold the mouse on a ball · Shift shields' : 'Desktop: hold the mouse on a ball · Shift shields · 1–5 cards · D draws · Esc cancels') : 'Desktop: mouse drags · Space sucks · Shift shields · 1–5 cards · D draws · Esc cancels';
+    const box = $('tune'); if (box.dataset.built) { box.dataset.built = ''; $('tunelist').textContent = ''; if (tuneOpen) { tuneOpen = false; toggleTune(); } }   // the sliders show the new numbers
+    hint.step = store.get('hints.' + myFeel, '') === 'done' ? 9 : 0; hint.t = 0;
+    if (!quiet) AUDIO.play('button', 0.8);
+  }
   function toggleTune() {
     tuneOpen = !tuneOpen; const box = $('tune'); box.classList.toggle('on', tuneOpen);
     if (tuneOpen && !box.dataset.built) {
@@ -546,9 +580,10 @@ const GAME = (() => {
   function start() {
     const canvas = $('stage'); VIEW.init(canvas);
     try { ui.touch = window.matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0; } catch (e) { }
+    chooseFeel(store.get('feel', 'new'), store.get('game', 'simple'), true); $('feelnew').onclick = () => chooseFeel('new'); $('feelold').onclick = () => chooseFeel('old'); $('gsimple').onclick = () => chooseFeel('new', 'simple'); $('gfull').onclick = () => chooseFeel('new', 'full');
     VIEW.state.hand = store.get('hand', 'R') === 'L' ? 'L' : 'R'; VIEW.state.haptics = store.get('vib', '1') !== '0'; AUDIO.setMute(store.get('mute', '0') === '1'); $('mute').classList.toggle('off', AUDIO.muted);
     let r = joinHuman(room, store.get('name', '')); if (!r.ok) r = joinHuman(room, ''); myId = r.seat.id;
-    const lvl = store.get('level', 'easy'); for (let i = 0; i < 3; i++) addBot(room, lvl);   // a first game is against easy bots
+    const lvl = store.get('level', 'easy'); for (let i = 0; i < (store.get('feel', 'new') === 'old' ? 3 : 2); i++) addBot(room, lvl);   // new feel opens on a smaller table: two bots   // a first game is against easy bots
     canvas.addEventListener('pointerdown', onDown); canvas.addEventListener('pointermove', onMove); canvas.addEventListener('pointerup', onUp); canvas.addEventListener('pointercancel', onUp);
     for (const t of ['touchstart', 'touchmove', 'touchend']) canvas.addEventListener(t, e => e.preventDefault(), { passive: false });
     for (const t of ['contextmenu', 'gesturestart', 'gesturechange', 'dblclick', 'selectstart']) document.addEventListener(t, e => { if (!(e.target && e.target.tagName === 'INPUT')) e.preventDefault(); }, { passive: false });

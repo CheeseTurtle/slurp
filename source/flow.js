@@ -6,6 +6,7 @@ const { chromium } = require('playwright'); const path = require('path');
   page.on('console', m => { if ((m.type() === 'error' || m.type() === 'warning') && !/ReadPixels/.test(m.text())) errs.push(m.text()); }); page.on('pageerror', e => errs.push('PAGEERROR ' + e.message + (e.stack || '').split('\n').slice(0, 3).join(' | ')));
   await page.route('**/pixi.min.js', r => r.fulfill({ path: require('./qaenv').PIXI_JS, contentType: 'application/javascript' }));
   await page.goto(require('./qaenv').PAGE); await page.waitForTimeout(500);
+  const FEELQ = process.env.FEEL || 'new', FEEL = FEELQ === 'old' ? 'old' : 'new'; await page.click(FEEL === 'old' ? '#feelold' : '#feelnew'); if (FEEL === 'new') await page.click(FEELQ === 'newfull' ? '#gfull' : '#gsimple'); console.log('feel:', await page.evaluate(() => CONFIG.feel));   // FEEL=old | new (Simple, the default) | newfull (new feel, Everything)
   const say = async (l) => console.log(l, JSON.stringify(await page.evaluate(() => ({ phase: GAME.room.phase, me: GAME.me, seats: GAME.room.seats.map(s => s.name + ':' + s.type[0]).join(' '), watchers: GAME.room.watchers.map(s => s.name).join(), vis: ['lobby', 'results', 'pause'].filter(k => document.getElementById(k).classList.contains('on')).join() }))));
   // name field
   await page.fill('input.sname', '  Sam   the   Great Person '); await page.keyboard.press('Enter'); await page.waitForTimeout(100);

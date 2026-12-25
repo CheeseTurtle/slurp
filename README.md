@@ -6,6 +6,16 @@ Caged balls are ammunition: fire them at other players to knock their balls loos
 
 It is one static page (`index.html`). There is no server to run.
 
+## Two feels, one switch
+
+The lobby has **Try: new feel / old feel**, and under new feel **Game: Simple / Everything**. The choice is remembered on the device.
+
+- **new feel, Simple** (the default): press on a ball with one finger and hold; it pops into your tube. Tubes hold 4. Caged balls are ammo for the cannon. SHIELD is one button and turns to face the shot by itself. No cards, no power balls, no mirror. A new table opens with two bots.
+- **new feel, Everything**: the same controls with cards, power balls, the mirror and five-ball tubes back on.
+- **old feel**: the full game exactly as it was (SUCK button, aimed shield, cards and powers from the start). "How to play" below describes this one.
+
+In a hosted game the host's choice sets the rules for everyone; each guest keeps their own controls. Everything the switch changes is one table, `FEELS`, in `source/src/sim.js`. `PLAYABILITY.md` explains why.
+
 ## How to play
 
 - **Vacuum:** press anywhere outside your own tray and the nozzle follows your finger. Over a ball, hold **SUCK** with your other thumb. If someone else wants the same ball it is a tug of war: get closer, or wiggle.
@@ -61,6 +71,9 @@ Settings live in `CONFIG` at the top of `source/src/sim.js`, including the multi
     node flow.js         # single-player flow in a headless browser
     node desk.js         # desktop controls in a headless browser
     node netplay.js      # several browser contexts playing one hosted game over WebRTC
+    node zones.js        # touch zones on four screen shapes in a headless browser
+
+Every test takes `FEEL=old`, `FEEL=new` (Simple, the default for the browser tests) or `FEEL=newfull` in front, for example `FEEL=old node zones.js`. Without it, `simtest.js` and `nettest.js` run the old rules.
 
 The browser tests need Playwright with Chromium, a local copy of `pixi.min.js` (see `qaenv.js`), and for the multiplayer ones the npm packages `peer`, `peerjs` and `qrcode-generator` (see `netenv.js`). They start their own local PeerJS broker; nothing leaves the machine.
 

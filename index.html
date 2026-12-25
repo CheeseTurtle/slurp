@@ -128,6 +128,9 @@ input.sname { width:92%; text-align:center; color:var(--ink); text-shadow:none; 
 #lobby[data-mode=host] .sub, #lobby[data-mode=host] .keys, #lobby[data-mode=guest] .keys { display:none; } #lobby[data-mode=host] h1 { font-size:clamp(30px,8vw,44px); margin-bottom:8px; }
 .field input::placeholder { color:rgba(44,38,55,.35); }
 
+.chip.sel { background:var(--ink); color:#fff8ea; box-shadow:0 1px 0 rgba(44,38,55,.85), inset 0 2px 4px rgba(0,0,0,.35); transform:translateY(1px); }
+.rowb.feel { margin-top:10px; align-items:center; } .feelnote { margin:4px 0 2px; font-size:11.5px; }
+
 </style>
 </head>
 <body>
@@ -157,6 +160,9 @@ input.sname { width:92%; text-align:center; color:var(--ink); text-shadow:none; 
     <p id="namemsg" class="msg" role="status"></p>
     <p id="gstatus" class="gstatus only-guest" role="status"></p>
     <div class="rowb not-guest"><button id="addbot" class="btn small">+ Add a bot</button><span id="count" class="dim"></span></div>
+    <div class="rowb feel"><span class="dim">Try:</span><button id="feelnew" class="chip">new feel</button><button id="feelold" class="chip">old feel</button></div>
+    <div id="gamerow" class="rowb feel"><span class="dim">Game:</span><button id="gsimple" class="chip">Simple</button><button id="gfull" class="chip">Everything</button></div>
+    <p id="feelnote" class="dim feelnote"></p>
     <div class="rowb not-guest"><button id="play" class="btn big">Play alone</button><button id="watch" class="btn only-solo">Watch bots play</button><button id="stophost" class="btn only-host">Stop hosting</button></div>
     <div class="rowb only-guest"><button id="gseat" class="btn"></button><button id="gleave" class="btn">Leave game</button></div>
     <div class="friends only-solo"><span class="dim">With friends on the same Wi-Fi</span><div class="rowb"><button id="hostbtn" class="btn">Host a game</button><button id="joinbtn" class="btn">Join a game</button></div></div>
@@ -288,8 +294,57 @@ const CONFIG = {
   peerSri: 'sha384-x0YgkOr/3UOZP2CRDxGW9e0Q+2Qjyr3uJrm4xU32Y7ZCNAo7Cc7bjhrZMi/dwczu',
   netSim: null,          // tests only: { delay: [minMs, maxMs], loss: 0..1 } applied to everything this device sends
   build: '',             // filled in at load; two devices must match to play together
+  /* ---- feel switches. Each can be flipped on its own for comparison; FEELS below sets them as a group.
+     Marked (device) = only changes how THIS device is played or drawn; the rest are rules the host's device runs. ---- */
+  feel: 'old',
+  oneFinger: false,      // (device) touching the pool sucks; no SUCK button, SHIELD takes its corner
+  shieldAuto: false,     // (device) SHIELD turns to face the nearest incoming shot by itself
+  dockGrab: false,       // (device) pressing on the parked nozzle takes the nozzle, not the plunger
+  smartAim: false,       // (device) each plunger pull starts aimed at whoever holds most of the loaded colour
+  nozzleGauge: false,    // (device) a small copy of my three tubes and ammo rides beside my nozzle
+  bigOpp: false,         // (device) with one or two opponents, draw them larger
+  quietText: false,      // (device) fewer and shorter labels: no second line under routine results, no power description on lock
+  yank: false,           // a quick tug away from a half-pulled ball pops it at once
+  yankAt: 0.45,          //   how far along the pull must be (0..1)
+  yankSpeed: 80,         //   nozzle speed away from the ball (units/s)
+  chain: false,          // pops in quick succession pull faster and ring higher
+  chainWindow: 1.7, chainMax: 5, chainBoost: 0.14,
+  cardsOn: true,         // false: no cards at all (none dealt, none earned, no fan on screen)
+  onlyKnock: false,      // true: every power ball is a plain knock (no split, heavy or colour change)
+  cardDelay: 0,          // seconds before the first card is dealt (0 = everyone starts with startCards)
+  cardEvery: 12,         //   then one more every this many seconds, up to startCards
+  powersAfter: 0,        // seconds before split / heavy / colour-change can form; until then every power is a plain knock
 };
-
+/* The lobby's choices. 'old' is exactly the game as it was. 'new' is the new feel with the Simple game (the default);
+   'newfull' is the new feel with Everything switched back on. All that they change is listed here and nowhere else. */
+const FEEL_NEW = {
+  // controls (device)
+  oneFinger: true, shieldAuto: true, dockGrab: true, smartAim: true, lockBreak: 40,
+  // rhythm: a shorter pull, a shorter ride down the hose, a run of pops rings higher (no speed bonus)
+  suckTime: 0.5, tubeDrag: [1, 1, 1.1, 1.3, 1.8], hoseTime: 0.3, chain: true, chainBoost: 0,
+  // a still, quiet screen (device)
+  zoomPool: 0, lensMag: 0.06, nozzleGauge: true, quietText: true, bigOpp: true,
+};
+const FEELS = {
+  old: {},
+  new: Object.assign({}, FEEL_NEW, {   // Simple: vacuum, colour tubes, plain knock ammo, cannon, one-button shield. Nothing else.
+    cardsOn: false, onlyKnock: true, meterPerShot: 0,
+    tubeCap: 4, suckTime: 0.55, tubeDrag: [1, 1.2, 1.7, 2.8], botPauseMul: 0.6,   // four-ball tubes; the last ball resists most: that is the match-point tug
+    armBasePerSec: 0.5, armPerPlayerPerSec: 0.1,
+  }),
+  newfull: Object.assign({}, FEEL_NEW, { botPauseMul: 0.75, armBasePerSec: 0.75, armPerPlayerPerSec: 0.15 }),   // Everything: cards, powers, mirror, five-ball tubes
+};
+const FEEL_BASE = {};
+const FEEL_DEVICE = ['oneFinger', 'shieldAuto', 'dockGrab', 'smartAim', 'nozzleGauge', 'quietText', 'bigOpp', 'zoomPool', 'lensMag'];   // how this device is played and drawn; the rest are rules
+/* setFeel(mine) in a game of my own. As a guest: setFeel(mine, hostFeel): my own controls, the host's rules. */
+function setFeel(name, rulesFrom) {
+  if (!FEELS[name]) name = 'old'; if (!FEELS[rulesFrom]) rulesFrom = name;
+  for (const f in FEELS) for (const k in FEELS[f]) if (!(k in FEEL_BASE)) FEEL_BASE[k] = CONFIG[k];   // remember the original value of every key any feel touches
+  for (const k in FEEL_BASE) CONFIG[k] = FEEL_BASE[k];
+  for (const k in FEELS[rulesFrom]) if (FEEL_DEVICE.indexOf(k) < 0) CONFIG[k] = FEELS[rulesFrom][k];
+  for (const k in FEELS[name]) if (FEEL_DEVICE.indexOf(k) >= 0) CONFIG[k] = FEELS[name][k];
+  CONFIG.feel = name; CONFIG.rules = rulesFrom; return name;
+}
 /* Ball powers: one row each — add, remove or retune freely.
    weight = relative odds when a pool ball powers up. effect = key into HIT_EFFECTS.
    shell = look (key into SHELLS / cannon skin). sound = AUDIO voice when it forms. impact = AUDIO voice when it lands.
@@ -361,11 +416,11 @@ function createGame(opts) {
   for (let i = 0; i < n; i++) {
     const o = opts.players[i], d = dockPos(S, i);
     const p = { id: i, name: o.name || ('P' + (i + 1)), ctrl: o.ctrl || 'bot', tubes: [], ammo: [], inc: [], inAmmo: 0,
-      noz: { x: d.x, y: d.y, on: false, docked: true, spd: 0 }, surge: 0, wantSuck: false, target: -1, lockT: 0, locked: false,
+      noz: { x: d.x, y: d.y, on: false, docked: true, spd: 0, vx: 0, vy: 0 }, chain: 0, chainT: 0, dealt: 0, surge: 0, wantSuck: false, target: -1, lockT: 0, locked: false,
       fullTarget: -1, puff: 0, popCool: 0, suckF: 0, pull: 0, aim: -1, cool: 0, shield: false, shieldAim: Math.PI / 2,
       meter: 0, mirror: 0, cards: [], loaded: null, credit: 0, draws: 0, superT: 0, superKind: null };
     for (let c = 0; c < C.colors; c++) { p.tubes.push([]); p.inc.push(0); }
-    for (let k = 0; k < C.startCards; k++) p.cards.push(pickWeighted(S, CARDS, c => !c.bad));
+    if (C.cardsOn && !(C.cardDelay > 0)) for (let k = 0; k < C.startCards; k++) p.cards.push(pickWeighted(S, CARDS, c => !c.bad));
     S.players.push(p);
   }
   for (let k = 0; k < 120; k++) poolPhysics(S, 1 / 60);
@@ -404,6 +459,8 @@ function applyInput(S, p, inp, dt) {
   const pull = p.shield ? 0 : clamp(+inp.pull || 0, 0, 1);
   if (inp.aim >= 0 && inp.aim < S.n && inp.aim !== p.id) p.aim = inp.aim | 0;
   p.cool = Math.max(0, p.cool - dt);
+  if (p.chainT > 0) { p.chainT -= dt; if (p.chainT <= 0) { p.chainT = 0; p.chain = 0; } }
+  if (C.cardsOn && C.cardDelay > 0 && p.dealt < C.startCards && S.t >= C.cardDelay + p.dealt * C.cardEvery) { p.dealt++; if (p.cards.length < C.maxHand) { const name = pickWeighted(S, CARDS, c => !c.bad); p.cards.push(name); ev(S, 'deal', { player: p.id, n: p.dealt }); } }
   if (p.superT > 0) { p.superT -= dt; if (p.superT <= 0) { p.superT = 0; p.superKind = null; ev(S, 'superEnd', { player: p.id }); } }
   if (inp.abort) p.pull = 0;                     // a lost touch or a pause lets the plunger down gently: no shot
   if (pull === 0 && p.pull >= C.minPull && !p.shield) fire(S, p);
@@ -425,6 +482,7 @@ function applyInput(S, p, inp, dt) {
   }
   const sp = Math.hypot(nz.x - ox, nz.y - oy) / dt;
   nz.spd += (sp - nz.spd) * Math.min(1, dt * 12);
+  const kv = Math.min(1, dt * 30); nz.vx += ((nz.x - ox) / dt - nz.vx) * kv; nz.vy += ((nz.y - oy) / dt - nz.vy) * kv;   // quick-following velocity, for the yank
   const sg = on ? clamp(nz.spd / C.surgeRef, 0, 1) * C.surgeMax : 0;
   p.surge += (sg - p.surge) * Math.min(1, dt * (sg > p.surge ? 14 : 4));
   p.wantSuck = !!inp.suck && on;
@@ -476,10 +534,15 @@ function suction(S, dt) {
     const p = pulls[i], b = pulls[i + 1], F = pulls[i + 2], d = pulls[i + 3];
     if (!b.prog) b.prog = {};
     const drag = isAmmo(b) ? 1 : C.tubeDrag[Math.min(C.tubeDrag.length - 1, p.tubes[b.color].length + p.inc[b.color])] || 1;
-    const rate = (F - C.contest * (F >= b._m1 ? b._m2 : b._m1)) / (C.suckTime * drag);   // only your strongest rival holds you back, so a crowd can never deadlock
+    const boost = C.chain && p.chain > 1 ? 1 + C.chainBoost * (Math.min(p.chain, C.chainMax) - 1) : 1;
+    const rate = (F - C.contest * (F >= b._m1 ? b._m2 : b._m1)) * boost / (C.suckTime * drag);   // only your strongest rival holds you back, so a crowd can never deadlock
     const pr = b.prog[p.id] = clamp((b.prog[p.id] || 0) + rate * dt, 0, 1);
     if (d > 0.01) { const a = C.tugAccel * F * pr * pr / d; b.fx += (p.noz.x - b.x) * a; b.fy += (p.noz.y - b.y) * a; }
     if (pr >= 1) (popB || (popB = [])).push(b);
+    else if (C.yank && pr >= C.yankAt && d > 0.01 && !b._yank) { // a sharp tug away from a ball that is already giving way snaps it off
+      const away = -((b.x - p.noz.x) * p.noz.vx + (b.y - p.noz.y) * p.noz.vy) / d;
+      if (away >= C.yankSpeed) { let top = true; for (const k in b.prog) if (+k !== p.id && b.prog[k] > pr) top = false; if (top) { b._yank = p.id + 1; (popB || (popB = [])).push(b); } }
+    }
   }
   for (const b of S.balls) {
     if (b.state !== POOL) continue;
@@ -492,10 +555,11 @@ function suction(S, dt) {
     }
     if (!any) b.prog = null;
   }
-  if (popB) for (const b of popB) { if (b.state === POOL) pop(S, S.players[b.puller], b); }
+  if (popB) for (const b of popB) { if (b.state === POOL) pop(S, S.players[b._yank ? b._yank - 1 : b.puller], b, !!b._yank); b._yank = 0; }
 }
-function pop(S, p, b) {
+function pop(S, p, b, snap) {
   const contested = b.nPull > 1;
+  p.chain = p.chainT > 0 ? p.chain + 1 : 1; p.chainT = CONFIG.chainWindow;
   b.state = HOSE; b.owner = p.id; b.t = 0; b.px = b.x; b.py = b.y; b.prog = null; b.air = false; b.src = -1; b.strain = 0; b.nPull = 0;
   if (isAmmo(b)) p.inAmmo++; else p.inc[b.color]++;
   if (b.kind === 'knock' && p.superT > 0 && p.superKind) arm(S, b, p.superKind, p.id);   // Supercharge: the shell forms on its way down the hose
@@ -503,7 +567,7 @@ function pop(S, p, b) {
     q.target = -1; q.lockT = 0; q.locked = false; q.popCool = q === p ? 0.14 : 0.3;
     if (q !== p) ev(S, 'lost', { player: q.id, ball: b.id });
   }
-  ev(S, 'pop', { player: p.id, ball: b.id, color: b.color, kind: b.kind, contested });
+  ev(S, 'pop', { player: p.id, ball: b.id, color: b.color, kind: b.kind, contested, snap: !!snap, chain: CONFIG.chain ? Math.min(p.chain, 9) : 0 });
 }
 
 function poolPhysics(S, dt) {
@@ -602,6 +666,7 @@ function threaten(S, T) { // being shot at fills the mirror meter
   if (T.meter >= 1) { T.meter = 0; T.mirror = CONFIG.mirrorTime; ev(S, 'mirrorReady', { player: T.id }); }
 }
 function credit(S, p) {
+  if (!CONFIG.cardsOn) return;
   if (++p.credit >= CONFIG.cardEarn) { p.credit = 0; if (p.draws < CONFIG.maxDraws) { p.draws++; ev(S, 'drawReady', { player: p.id }); } }
 }
 function stepShots(S, dt) {
@@ -802,16 +867,17 @@ function arming(S, dt) {
     if (b.state !== POOL) continue;
     b.sit += dt;
     if (b.kind !== 'plain' && !b.prog && (b.life -= dt) <= 0) { b.kind = 'plain'; b.shell = 0; b.to = -1; b.sit = 0; ev(S, 'disarm', { ball: b.id }); }
-    if (b.armIn > 0) { b.armIn -= dt; if (b.armIn <= 0) { if (b.kind === 'plain') arm(S, b, b.armKind || pickWeighted(S, POWERS)); b.armIn = 0; } }
+    if (b.armIn > 0) { b.armIn -= dt; if (b.armIn <= 0) { if (b.kind === 'plain') arm(S, b, b.armKind || armPick(S)); b.armIn = 0; } }
   }
   S.armAcc += dt * (C.armBasePerSec + C.armPerPlayerPerSec * S.n);
   while (S.armAcc >= 1) {
     S.armAcc -= 1;
     if (!poolAmmoRoom(S)) continue;
     const c = []; for (const b of S.balls) if (b.state === POOL && b.kind === 'plain' && b.armIn <= 0 && b.sit > C.armMinSit && !b.prog) c.push(b);
-    if (c.length) arm(S, c[(rnd(S) * c.length) | 0], pickWeighted(S, POWERS));
+    if (c.length) arm(S, c[(rnd(S) * c.length) | 0], armPick(S));
   }
 }
+function armPick(S) { return CONFIG.onlyKnock || CONFIG.powersAfter > 0 && S.t < CONFIG.powersAfter ? 'knock' : pickWeighted(S, POWERS); }   // a calm opening: only plain knocks at first
 function quake(S) { // nothing has happened for a while: everyone drops a ball and it comes back charged
   let any = false;
   for (const p of S.players) { const c = fullestTube(S, p); if (c >= 0) { const b = spill(S, p, c); b.armIn = 0.6 + rnd(S); any = true; } }
@@ -1136,6 +1202,11 @@ function botInput(S, pid, B, dt) {
   if (tb.nPull > 1 && L.wiggle > 0) { B.wig += dt; const w = Math.sin(B.wig * 16) * 7 * L.wiggle; const a = seatAngle(S, pid); gx += Math.cos(a) * w; gy += Math.sin(a) * w; }
   const dd = Math.hypot(gx - B.nx, gy - B.ny), sp = L.speed * C.botSpeedMul * (dd > 45 ? 1.7 : 1) * dt;
   if (dd <= sp) { B.nx = gx; B.ny = gy; } else { B.nx += (gx - B.nx) / dd * sp; B.ny += (gy - B.ny) / dd * sp; }
+  if (C.yank && L.wiggle > 0) { // the same tug a person makes: once the ball is giving way, jerk the nozzle back toward home
+    const pr = tb.prog && tb.prog[pid] || 0;
+    if (!(B.yk > 0) && p.target === tb.id && pr >= C.yankAt + 0.2 + (1 - L.smart) * 0.4 && pr < 0.97) B.yk = 0.2;
+    if (B.yk > 0) { B.yk -= dt; const d0 = dockPos(S, pid), ax = d0.x - tb.x, ay = d0.y - tb.y, m = Math.hypot(ax, ay) || 1, v = C.yankSpeed * 1.6 * dt; B.nx += ax / m * v; B.ny += ay / m * v; inp.nz = { x: B.nx, y: B.ny }; inp.suck = true; return inp; }
+  }
   inp.nz = { x: B.nx, y: B.ny };
   inp.suck = Math.hypot(tb.x - p.noz.x, tb.y - p.noz.y) < C.suckRange * 0.7;
   return inp;
@@ -1342,6 +1413,8 @@ const AUDIO = (() => {
     /* ---- vacuum & balls ---- */
     lock() { N('highpass', 4200, 0, 0.7, 0.008, 0.5, 0, 0.0008); T('sine', 2100, 1750, 0.032, 0.42, 0, 0.001); T('sine', 3170, 0, 0.016, 0.16, 0, 0.001); },
     pop(n, o) {
+      if (o.chain > 1) V.rv = Math.pow(2, Math.min(o.chain - 1, 5) * 2 / 12);   // a run of pops climbs a whole tone each time
+      if (o.snap) { T('sine', 1500, 2600, 0.045, 0.3, 0, 0.001); N('highpass', 5200, 0, 0.8, 0.03, 0.3, 0, 0.0008); }   // a yanked ball leaves with a snap
       T('sine', 600, 150, 0.12, 0.72, 0, 0.002, { sw: 0.45 }); T('triangle', 300, 118, 0.075, 0.26, 0, 0.002);
       N('bandpass', 3300, 1500, 1.2, 0.035, 0.46, 0, 0.0008); N('bandpass', 1900, 480, 2, 0.15, 0.17, 0.008, 0.008);
       T('sine', 930, 1560, 0.055, 0.15, 0.04, 0.004);
@@ -1632,7 +1705,8 @@ const AUDIO = (() => {
       const who = e.player !== undefined ? e.player : e.target !== undefined ? e.target : e.from;
       const mine = who === me, lv = mine ? 1 : OTHER, p = pn(who);
       switch (e.type) {
-        case 'pop': play('pop', lv, p, 0, { contested: e.contested }); break;
+        case 'pop': play('pop', lv, p, 0, { contested: e.contested, chain: e.chain, snap: e.snap }); break;
+        case 'deal': if (mine) play('cardDraw', 0.8); break;
         case 'lost': if (mine) play('lost', 0.8); break;
         case 'lock': if (mine) play('lock', 0.8); break;
         case 'full': if (mine) play('full', 1); break;
@@ -2493,7 +2567,7 @@ const VIEW = (() => {
       let cy0 = ins.t + (top0 - ins.t) * (portrait ? 0.635 : 0.66), R0 = portrait ? Math.min(W * 0.35, (top0 - ins.t) * 0.25) : Math.min(W * 0.2, (top0 - ins.t) * 0.33);
       // opponents on the front half-ellipse
       let ecy = cy0 + R0 * (portrait ? 0.35 : 0.75); const rx = (W - ins.l - ins.r) / 2 - (portrait ? 36 : land ? 126 : 150) * u;
-      let so0 = (portrait ? 0.66 : land ? 0.5 : 0.46) * u, ry = 0;
+      let so0 = (portrait ? (CONFIG.bigOpp && n <= 3 ? 0.92 : 0.66) : land ? 0.5 : 0.46) * u, ry = 0;   // bigOpp: at a small table the opponents can be nearly my size
       const cx2 = phi => land && n > 2 ? clamp((1 - 2 * phi / Math.PI) * n / (n - 2), -1, 1) : Math.cos(phi);   // a phone on its side spaces the row evenly
       for (let it = 0; it < 3; it++) { // biggest opponent size at which neighbours on the arc do not overlap
         ry = land ? 8 * u : ecy - ins.t - 124 * so0 - 4; let fit = 9;
@@ -2529,6 +2603,7 @@ const VIEW = (() => {
       o.keys = !!(ui && !ui.touch);   // mouse and keyboard: Space and Shift do the work, so the two big thumb buttons shrink to keycaps
       o.suck = o.keys ? { x: bx + d * 40 * u, y: H - ins.b - 40 * u, r: 28 * u } : { x: bx + d * 60 * u, y: H - ins.b - 62 * u, r: 47 * u };
       o.shield = o.keys ? { x: bx + d * 40 * u, y: H - ins.b - 108 * u, r: 26 * u } : { x: bx + d * 48 * u, y: H - ins.b - 164 * u, r: 37 * u };
+      if (CONFIG.oneFinger) { o.shield = o.keys ? o.suck : { x: bx + d * 58 * u, y: H - ins.b - 66 * u, r: 47 * u }; o.suck = { x: -999, y: -999, r: 0 }; }   // no SUCK button: SHIELD gets the big corner
       o.fan = [];
     }
     o.sc = o.R / V.poolR;
@@ -2542,7 +2617,7 @@ const VIEW = (() => {
   function s2w(x, y) { const c = Math.cos(L.theta), s = Math.sin(L.theta), dx = (x - L.cx) / L.sc, dy = (y - L.cy) / L.sc; return { x: dx * c + dy * s, y: -dx * s + dy * c }; }
   const TUBE_X_ME = [-78, -45, -12], TUBE_X_OP = [-33, 0, 33];
   function tubeBottom(i, c) { const p = L.P[i]; return p.me ? { x: p.x + TUBE_X_ME[c] * p.s * L.hs, y: p.y } : { x: p.x + TUBE_X_OP[c] * p.s, y: p.y + 80 * p.s }; }
-  function slot(i, c, k) { const b = tubeBottom(i, c), s = L.P[i].s; return { x: b.x, y: b.y - (13 + 22 * k) * s, r: 10 * s }; }
+  function slot(i, c, k) { const b = tubeBottom(i, c), s = L.P[i].s, st2 = 110 / CONFIG.tubeCap; return { x: b.x, y: b.y - (2 + st2 / 2 + st2 * k) * s, r: Math.min(11.5, st2 * 0.455) * s }; }   // the tube is the same height whatever it holds: fewer slots, bigger balls
   function ammoSlot(i, k) { // k = 0 is next to fire (nearest the cannon)
     const p = L.P[i]; return p.me ? { x: p.x + 30 * p.s * L.hs, y: p.y - (75 - 22 * k) * p.s, r: 10 * p.s } : { x: p.x + 47 * p.s, y: p.y - (84 - 11 * k) * p.s, r: 4.6 * p.s };
   }
@@ -2579,9 +2654,11 @@ const VIEW = (() => {
   function chunk(tex, x, y, vx, vy, size, life, o) { if (st.parts.length > 220) return; o = o || {}; st.parts.push({ tex, x, y, vx, vy, t: 0, life, size, rot: o.rot || 0, vr: o.vr || 0, grav: o.grav || 0, grow: o.grow || 0, a: o.a || 1, col: o.col }); }
   function ring(x, y, col, size, life) { st.parts.push({ x, y, vx: 0, vy: 0, t: 0, life: life || 0.3, size, col, ring: true }); }
   function float(x, y, str, col, size) { st.floats.push({ x, y, str, col: col === undefined ? INKN : col, size: size || 13, t: 0, id: (float.n = (float.n || 0) + 1) % 24 }); }
+  /* quietText: a power's description is shown the first three times it is met, after that only its name */
+  function fresh(kind, id) { const m = st.met || (st.met = {}), r = m[kind] || (m[kind] = { n: 0, last: null }); if (r.last !== id) { r.last = id; r.n++; } return r.n <= 3; }
   function hitText(main, sub) { // stacked near my tubes; merges repeats
     const h = st.hits.find(h => h.main === main && h.sub === sub && h.t < 0.5); if (h) { h.n++; h.t = 0; return; }
-    st.hits.push({ main, sub, t: 0, n: 1 }); if (st.hits.length > 3) st.hits.shift();
+    st.hits.push({ main, sub, t: 0, n: 1 }); if (st.hits.length > (CONFIG.quietText ? 1 : 3)) st.hits.shift();   // new feel: one message at a time
   }
   function jolt(i, amp, dx, dy, f) { const vp = st.vp[i]; if (vp) vp.jolt = { t: 0, amp, dx, dy, f: f || 2.2 }; }
   function buzz(ms) { if (st.haptics && navigator.vibrate) { try { navigator.vibrate(ms); } catch (e) { } } }
@@ -2617,7 +2694,7 @@ const VIEW = (() => {
       eventAudio = hush; if (!hush && AUDIO.event) { try { AUDIO.event(e, me, panOf); eventAudio = true; } catch (err) { eventAudio = false; } }
       const mine = e.player === me || e.target === me, vol = mine ? 1 : 0.22;
       switch (e.type) {
-        case 'pop': { const vp = st.vp[e.player]; vp.gulp = 1; if (e.player === me) { ring(vp.nx, vp.ny, BALL_COLS[e.color].hex, 26 * L.u, 0.22); burst(vp.nx, vp.ny, 6, 0xffffff, 90, 0.25, 4); } else ring(vp.nx, vp.ny, BALL_COLS[e.color].hex, 15 * L.u, 0.18);
+        case 'pop': { const vp = st.vp[e.player]; vp.gulp = 1; if (e.player === me) { const ch = Math.min(e.chain || 0, 5); ring(vp.nx, vp.ny, BALL_COLS[e.color].hex, (26 + 3 * ch + (e.snap ? 8 : 0)) * L.u, 0.22); burst(vp.nx, vp.ny, e.snap ? 10 : 6, 0xffffff, e.snap ? 130 : 90, 0.25, 4); if (e.snap) ring(vp.nx, vp.ny, 0xffffff, 16 * L.u, 0.14); st.chain = { n: e.chain || 0, t: 0 }; } else ring(vp.nx, vp.ny, BALL_COLS[e.color].hex, 15 * L.u, 0.18);
           sfx('pop', e.player === me ? 1 : 0.2, vp.nx); if (e.player === me) buzz(10); break; }
         case 'superEnd': if (e.player === me) sfx('superOff', 0.7); break;
         case 'mirrorEnd': if (e.player === me) sfx('mirrorEnd', 0.7); break;
@@ -2669,6 +2746,7 @@ const VIEW = (() => {
         case 'quake': sfx('quake', 0.8); for (let i = 0; i < V.n; i++) jolt(i, 6, 0, 1, 4); float(L.cx, L.cy - L.R - 12, 'Tremor!', INKN, 15); break;
         case 'win': { let wc = 0; V.players[e.player].tubes.forEach((t, c) => { if (t.length >= CONFIG.tubeCap) wc = c; }); st.win = { who: e.player, t: 0, color: wc }; st.vp[e.player].kick[wc] = { t: 0, amp: CONFIG.tubeKickFourth }; if (e.player === me) buzz([20, 40, 20, 40, 60]); break; }
         case 'drawReady': if (e.player === me) sfx('tick', 0.8); break;
+        case 'deal': if (e.player === me) { sfx('cardDraw', 0.8, L.shield.x); float(L.shield.x + 30 * L.hs * L.u, L.shield.y - 100 * L.u, e.n === 1 ? 'Cards are in play' : 'New card', INKN, 13); } break;
       }
     }
     eventAudio = false;
@@ -2807,7 +2885,7 @@ const VIEW = (() => {
     // per-player animation state
     for (let i = 0; i < V.n; i++) {
       const p = V.players[i], vp = st.vp[i];
-      for (let c = 0; c < CONFIG.colors; c++) { vp.inten[c] += (CONFIG.tubeIntensity[Math.min(p.tubes[c].length, CONFIG.tubeCap)] - vp.inten[c]) * Math.min(1, dt * CONFIG.tubeEase); if (vp.kick[c]) vp.kick[c].t += dt; }
+      for (let c = 0; c < CONFIG.colors; c++) { vp.inten[c] += (CONFIG.tubeIntensity[Math.round(Math.min(p.tubes[c].length, CONFIG.tubeCap) * 5 / CONFIG.tubeCap)] - vp.inten[c]) * Math.min(1, dt * CONFIG.tubeEase); if (vp.kick[c]) vp.kick[c].t += dt; }
       if (vp.akick) vp.akick.t += dt; if (vp.jolt) { vp.jolt.t += dt; if (vp.jolt.t > CONFIG.joltTime * 2.5) vp.jolt = null; }
       if (vp.wash) { vp.wash.t += dt; if (vp.wash.t > 0.5) vp.wash = null; }
       if (vp.tip) { vp.tip.t += dt; if (vp.tip.t > TIP_T) vp.tip = null; }
@@ -2883,10 +2961,25 @@ const VIEW = (() => {
         const tex = T['shell_' + POWERS[p.superKind].shell] || T.shell_cage; if (tex) spr(lay.s2, tex, tx, ty, vp.ns * 0.42);
       }
     }
+    if (me >= 0 && CONFIG.yank && V.players[me].target >= 0) { // ready to snap: once the ball is giving way a bright ring closes round it
+      const b = V.balls[V.players[me].target], q = st.bv[b.id], pr = b.prog && b.prog[me] || 0;
+      if (q && b.state === POOL) { const k = clamp(pr / CONFIG.yankAt, 0, 1), ripe = pr >= CONFIG.yankAt, rr = q.r * (1.95 - 0.6 * k) + (ripe ? Math.sin(st.time * 26) * 1.2 * L.u : 0);
+        g2.lineStyle({ width: (ripe ? 3 : 1.6) * L.u, color: ripe ? 0xffffff : BALL_COLS[b.color].hex, alpha: ripe ? 1 : 0.35 + 0.4 * k, cap: PIXI.LINE_CAP.ROUND }); g2.moveTo(q.x + rr, q.y); g2.arc(q.x, q.y, rr, 0, TAU * (ripe ? 1 : k)); g2.lineStyle(0); }
+    }
+    if (me >= 0 && CONFIG.nozzleGauge && V.phase === 'play' && L.portrait) { // my tubes again as rows of big dots, on the side my playing hand never covers. A phone on its side already has the rack beside the pool.
+      const p = V.players[me], u = L.u, cap = CONFIG.tubeCap, g = lay.g3, r = 8 * u, stp = 19 * u, pad = 7 * u, w = cap * stp + pad * 2 - (stp - 2 * r), h = CONFIG.colors * stp + pad * 2 - (stp - 2 * r);
+      const x0 = L.hs > 0 ? L.ins.l + 8 * u : L.W - L.ins.r - 8 * u - w, y0 = Math.min(L.cy + L.R * 0.92, L.shield.y - L.shield.r - 10 * u - h);   // in the corner under the pool's rim, a glance away from the balls
+      panel(g, x0, y0, w, h, 1);
+      for (let c = 0; c < CONFIG.colors; c++) { const n = Math.min(cap, p.tubes[c].length), y = y0 + pad + r + c * stp;
+        if (n === cap - 1) { g.beginFill(BALL_COLS[c].hex, 0.22); g.drawRoundedRect(x0 + 2 * u, y - r - 1.5 * u, w - 4 * u, 2 * r + 3 * u, r); g.endFill(); }   // one to go: the whole row lights
+        for (let k = 0; k < cap; k++) { const x = x0 + pad + r + k * stp;
+          if (k < n) { g.beginFill(INKN, 1); g.drawCircle(x, y, r); g.endFill(); g.beginFill(BALL_COLS[c].hex, 1); g.drawCircle(x, y, r - 1.6 * u); g.endFill(); }
+          else { g.beginFill(INKN, 0.13); g.drawCircle(x, y, r * 0.62); g.endFill(); } } }
+    }
     if (me >= 0 && ui && ui.nozzle && st.vp[me].out > 0.6) { // the ball my nozzle would take: a thin ring, grey when that tube is full
       const p = V.players[me]; let cb = p.target >= 0 ? V.balls[p.target] : null;
       if (!cb) { let bs = 1e9; for (const b of V.balls) { if (b.state !== POOL) continue; const d = Math.hypot(b.x - p.noz.x, b.y - p.noz.y); if (d > CONFIG.suckRange) continue; const s2 = d + (canTake(p, b) ? 0 : CONFIG.fullPenalty); if (s2 < bs) { bs = s2; cb = b; } } }
-      if (cb && st.bv[cb.id] && !isAmmo(cb)) { // five pips over the ball: how full my tube of this colour is
+      if (cb && st.bv[cb.id] && !isAmmo(cb) && !CONFIG.nozzleGauge) { // five pips over the ball: how full my tube of this colour is
         const q = st.bv[cb.id], u = L.u, n = p.tubes[cb.color].length, cap5 = CONFIG.tubeCap || 5, w = (cap5 * 10 + 8) * u, x0 = clamp(q.x - w / 2, 4, L.W - w - 4), y0 = q.y - q.r * 1.35 - 19 * u, g = lay.g3;
         panel(g, x0, y0, w, 15 * u, 1);
         for (let k = 0; k < cap5; k++) { const x = x0 + (9 + k * 10) * u, y = y0 + 7.5 * u; g.beginFill(INKN, k < n ? 1 : 0.22); g.drawCircle(x, y, 4.3 * u); g.endFill(); if (k < n) { g.beginFill(BALL_COLS[cb.color].hex, 1); g.drawCircle(x, y, 3.2 * u); g.endFill(); } }
@@ -3016,17 +3109,17 @@ const VIEW = (() => {
     const tb = p.target >= 0 ? V.balls[p.target] : null;
     let lb = tb, faint = false;
     if (!lb && ui.nozzle && !ui.suck) { let bd = 26 * u; for (const b of V.balls) if (b.state === POOL && isAmmo(b) && st.bv[b.id]) { const q = st.bv[b.id], d = Math.hypot(q.x - st.vp[me].nx, q.y - st.vp[me].ny); if (d < bd) { bd = d; lb = b; faint = true; } } }
-    if (lb && isAmmo(lb) && lb.state === POOL && st.bv[lb.id]) {
-      const q = st.bv[lb.id], nm = powerText(lb.kind, lb.color, lb.to, 'name'), full = p.locked && !faint, w = (full ? 150 : 96) * u, h = (full ? 34 : 20) * u;
+    if (lb && isAmmo(lb) && lb.state === POOL && st.bv[lb.id] && !CONFIG.onlyKnock) {   // with only plain knocks there is nothing to name
+      const q = st.bv[lb.id], nm = powerText(lb.kind, lb.color, lb.to, 'name'), full = p.locked && !faint && !(CONFIG.quietText && !fresh('b' + lb.kind, lb.id)), w = (full ? 150 : 96) * u, h = (full ? 34 : 20) * u;
       const x = clamp(q.x, w / 2 + 4, W - w / 2 - 4), y = Math.max(L.ins.t + h / 2 + 4, q.y - q.r - 16 * u - h / 2 - (ui.touch ? 34 * u : 0));
       panel(g3, x - w / 2, y - h / 2, w, h, faint ? 0.6 : 1);
       txt('lbn', nm, x, full ? y - 7 * u : y, 12.5 * u, { alpha: faint ? 0.75 : 1 }); if (full) txt('lbd', powerText(lb.kind, lb.color, lb.to, 'desc'), x, y + 8 * u, 9.5 * u, { bold: false });
     }
     if (p.superT > 0 && p.superT <= 5 && Math.ceil(p.superT) !== st.superSec) { st.superSec = Math.ceil(p.superT); AUDIO.play('superTick', 0.7, 0, st.superSec); } else if (p.superT > 5) st.superSec = 0;
     const Ld = loadedShot(V, p), key = loadedKey(Ld);
-    if (key !== st.lastLoadedKey) { st.lastLoadedKey = key; st.cannonLabelT = CONFIG.cannonDescTime; }
-    if (ui.pulling) st.cannonLabelT = Math.max(st.cannonLabelT, 0.5); else st.cannonLabelT = Math.max(0, st.cannonLabelT - dt);
-    if (Ld && mc && !p.shield) {
+    if (key !== st.lastLoadedKey) { st.lastLoadedKey = key; st.cannonLabelT = CONFIG.quietText && Ld && !fresh('c' + (Ld.card || Ld.kind), key) ? 0 : CONFIG.cannonDescTime; }
+    if (ui.pulling && !(CONFIG.quietText && Ld && !Ld.card && Ld.kind === 'knock')) st.cannonLabelT = Math.max(st.cannonLabelT, 0.5); else st.cannonLabelT = Math.max(0, st.cannonLabelT - dt);
+    if (Ld && mc && !p.shield && !(CONFIG.onlyKnock && !Ld.card)) {   // with only plain knocks the loaded ball's colour says it all
       const nm = Ld.card ? CARDS[Ld.card].name : powerText(Ld.kind, Ld.color, Ld.to, 'name'), ds = Ld.card ? CARDS[Ld.card].desc : powerText(Ld.kind, Ld.color, Ld.to, 'desc');
       const da = clamp(st.cannonLabelT * 3, 0, 1), s = L.P[me].s, w = lerp(88, Ld.card ? 196 : 158, da) * u, h = lerp(19, 33, da) * u;
       const x = clamp(mc.x + 46 * s * hs + (hs > 0 ? w / 2 : -w / 2), w / 2 + 4, W - w / 2 - 4), y = mc.y - 58 * s;
@@ -3036,16 +3129,16 @@ const VIEW = (() => {
     // side-thumb buttons. Meters live on the thing they belong to.
     const B = (b, down, tint, ico, label, key) => { spr(lay.s3, down ? T.btnDown : T.btnUp, b.x, b.y + 2 * u, b.r / 48, b.r / 48, 0, 1, tint); spr(lay.s3, ico, b.x, b.y + (down ? 2 : -3) * u - 4 * u, b.r / 48 * 0.95); txt(key, label, b.x, b.y + b.r * 0.52 + (down ? 4 : 0) * u, (L.keys ? 8 : 9.5) * u); };
     const picking = ui.pick && ui.pick.active;
-    B(L.suck, ui.suck, 0x9fe0d0, T.icoSuck, L.keys ? 'SPACE' : 'SUCK', 'bs');
+    if (L.suck.r > 0) B(L.suck, ui.suck, 0x9fe0d0, T.icoSuck, L.keys ? 'SPACE' : 'SUCK', 'bs');
     const mir = p.mirror > 0;
     if (picking) B(L.shield, false, 0xf2b8a8, T.icoX, 'CANCEL', 'bsh'); else B(L.shield, ui.shield, mir ? 0xeaf1fb : 0xf3dc9a, T.icoShield, L.keys ? 'SHIFT' : mir ? 'MIRROR' : 'SHIELD', 'bsh');
     const mr = L.shield.r + 5 * u, frac = mir ? p.mirror / CONFIG.mirrorTime : p.meter;   // mirror charge: a ring round the shield button
-    g3.lineStyle({ width: 4 * u, color: INKN, alpha: 0.18 }); g3.drawCircle(L.shield.x, L.shield.y, mr);
+    if (CONFIG.meterPerShot > 0) { g3.lineStyle({ width: 4 * u, color: INKN, alpha: 0.18 }); g3.drawCircle(L.shield.x, L.shield.y, mr); }
     if (frac > 0.001) { g3.lineStyle({ width: 4 * u, color: mir ? 0x7f9cc4 : 0xc9a23a, alpha: 1, cap: PIXI.LINE_CAP.ROUND }); g3.moveTo(L.shield.x, L.shield.y - mr); g3.arc(L.shield.x, L.shield.y, mr, -Math.PI / 2, -Math.PI / 2 + TAU * frac); }
     g3.lineStyle(0);
     // card fan: draw pile first (fills as you earn the next draw), then the loaded card, then the hand
     const items = L.fan; items.length = 0;
-    items.push({ kind: 'draw', tex: T.cardDeck, ready: p.draws > 0 && p.cards.length < CONFIG.maxHand });
+    if (CONFIG.cardsOn) items.push({ kind: 'draw', tex: T.cardDeck, ready: p.draws > 0 && p.cards.length < CONFIG.maxHand });
     if (p.loaded) items.push({ kind: 'loaded', card: p.loaded, tex: T['card_' + p.loaded] });
     p.cards.forEach((c, idx) => items.push({ kind: 'card', card: c, idx, tex: T['card_' + c] }));
     const fr = 82 * u, a0 = -100, stepA = Math.min(24, 118 / Math.max(1, items.length - 1));
@@ -3071,7 +3164,9 @@ const VIEW = (() => {
       else { const c = CARDS[it.card]; spr(lay.s3, c.tossed ? T.mkTossed : T.mkInstant, x + 18 * u, y + 17 * u, u * 1.15);
         txt('pkn', c.name, x + 32 * u, y + 17 * u, 16 * u, { ax: 0 }); txt('pkd', it.kind === 'loaded' ? 'In the cannon — let go to take it back' : c.desc + (c.tossed ? ' · fire it' : ''), x + w / 2, y + 36 * u, 9.6 * u, { bold: false }); }
     }
-    if (st.hint) { const w = Math.min(W - 16, (st.hint.length * 6.6 + 30) * u), x = L.land ? clamp(L.P[me].x - 40 * u * hs - w / 2, 8, W - w - 8) : clamp(Math.min(L.cx - w / 2, mc && Ld ? mc.x - 14 * u - w : 1e9), 8, W - w - 8), y = L.land ? L.P[me].y - 150 * L.P[me].s - 34 * u : Math.min(L.cy + L.R - 16 * u, L.P[me].y - 172 * L.P[me].s - 48 * u); panel(g3, x, y, w, 24 * u, 0.95); txt('hint', st.hint, x + w / 2, y + 12 * u, 11.5 * u); }
+    if (st.hint && CONFIG.nozzleGauge && L.portrait) { // new feel: beside the dot counter, never over it, and never at the same time as a hit message
+      if (!st.hits.length) { const gw = 104 * u, w = Math.min(W - gw - 8, (st.hint.length * 6.4 + 26) * u), x0 = hs > 0 ? gw : 8, x = x0 + (W - gw - 8 - w) / 2, y = Math.min(L.cy + L.R + 4 * u, L.P[me].y - 172 * L.P[me].s - 30 * u); panel(g3, x, y, w, 24 * u, 0.95); txt('hint', st.hint, x + w / 2, y + 12 * u, Math.min(11.5 * u, (w - 14 * u) / (st.hint.length * 0.53))); }
+    } else if (st.hint) { const w = Math.min(W - 16, (st.hint.length * 6.6 + 30) * u), x = L.land ? clamp(L.P[me].x - 40 * u * hs - w / 2, 8, W - w - 8) : clamp(Math.min(L.cx - w / 2, mc && Ld ? mc.x - 14 * u - w : 1e9), 8, W - w - 8), y = L.land ? L.P[me].y - 150 * L.P[me].s - 34 * u : Math.min(L.cy + L.R - 16 * u, L.P[me].y - 172 * L.P[me].s - 48 * u); panel(g3, x, y, w, 24 * u, 0.95); txt('hint', st.hint, x + w / 2, y + 12 * u, 11.5 * u); }
   }
 
   /* played cards get their moment: the card lands off-centre with who played it; a global one swells the border once */
@@ -3143,7 +3238,7 @@ const VIEW = (() => {
      fast, may be lost (binary): snapshots host -> guest, inputs guest -> host
    Everything that arrives is checked before it is used; nothing received is ever run or put in the page as markup.
    ============================================================ */
-const BUILD = 'cc4018e9db';   // build.js stamps a hash of the source here; two devices must match
+const BUILD = '7bb22139de';   // build.js stamps a hash of the source here; two devices must match
 CONFIG.build = BUILD;
 const NET_KINDS = ['plain'].concat(Object.keys(POWERS)), NET_CARDS = Object.keys(CARDS);
 const NAME_JUNK = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb]/g;
@@ -3272,7 +3367,7 @@ function decodeInput(buf) {
 /* field kinds: P player, p player or -1, B ball, C colour, c colour or -1, K ball kind, Q power, k ball kind or 'card',
    D card or null, E card (required), b yes/no, n 0..99, i -1..99, u 0..1, A list of players, W short word */
 const EV_SPEC = {
-  pop: { player: 'P', ball: 'B', color: 'C', kind: 'K', contested: 'b' }, lost: { player: 'P', ball: 'B' }, lock: { player: 'P', ball: 'B' },
+  pop: { player: 'P', ball: 'B', color: 'C', kind: 'K', contested: 'b', snap: 'b', chain: 'n' }, deal: { player: 'P', n: 'n' }, lost: { player: 'P', ball: 'B' }, lock: { player: 'P', ball: 'B' },
   full: { player: 'P', color: 'C', ammo: 'b' }, retract: { player: 'P' }, deposit: { player: 'P', color: 'C', ammo: 'b', kind: 'K', count: 'n' },
   land: { ball: 'B', color: 'C' }, dry: { player: 'P', why: 'W' }, fire: { from: 'P', to: 'P', kind: 'k', card: 'D', color: 'c', toColor: 'c', shot: 'N' },
   split: { from: 'P', to: 'P', u: 'u', color: 'C', targets: 'A' }, hit: { target: 'P', from: 'P', kind: 'k', card: 'D', color: 'c', toColor: 'c', dud: 'b', piece: 'b', refl: 'b', n: 'n', gain: 'n' },
@@ -3325,7 +3420,7 @@ function netHost(R, opt) {
     for (const k in R.choices) (R.choices[k] === 'again' ? m.again : m.gave).push(+k);
     return extra ? Object.assign(m, extra) : m;
   }
-  function startMsg(id) { const S = R.session.state; return { t: 'start', round: R.round, n: S.n, me: seatOf(id), names: S.players.map(p => p.name), ctrl: S.players.map(p => p.ctrl) }; }
+  function startMsg(id) { const S = R.session.state; return { t: 'start', round: R.round, n: S.n, me: seatOf(id), names: S.players.map(p => p.name), ctrl: S.players.map(p => p.ctrl), feel: C.rules || C.feel }; }
   function syncNames() { const s = R.session; if (!s || R.phase !== 'round') return; s.state.players.forEach((p, k) => { const seat = R.seats.find(q => q.id === s.seatIds[k]); if (seat) p.name = seat.name; }); }
   /* Tell every device how the room stands now (and, mid-round, who sits where). */
   function sync(extra) {
@@ -3538,6 +3633,7 @@ function netGuest(on) {   // on: { welcome, no, room, start, results, hold, end,
       case 'start': { if (!isInt(m.n, C.minPlayers, C.maxPlayers) || !isInt(m.me, -1, m.n - 1) || !Array.isArray(m.names) || !Array.isArray(m.ctrl)) break;
         const fresh = m.round !== G.round || m.n !== G.n; G.round = isInt(m.round, 0, 1e9) ? m.round : 0; G.n = m.n; if (m.me !== G.me) G.pred = null; G.me = m.me;
         G.names = []; G.ctrl = []; for (let i = 0; i < m.n; i++) { G.names.push(netName(m.names[i]) || '?'); G.ctrl.push(m.ctrl[i] === 'bot' ? 'bot' : 'human'); }
+        G.feel = typeof m.feel === 'string' && Object.prototype.hasOwnProperty.call(FEELS, m.feel) ? m.feel : 'old';   // the host's rules: my own controls stay as I chose them
         if (fresh) { resetRound(); G.res = null; } on.start && on.start(fresh); return; }
       case 'ev': { if (!Array.isArray(m.e) || m.e.length > 400 || !isInt(m.i, 0, 1e9)) break; const nb = G.snaps.length ? G.snaps[G.snaps.length - 1].balls.length : 250;
         for (let j = 0; j < m.e.length; j++) { const e = cleanEvent(m.e[j], G.n, nb); if (e) { G.evq.push({ i: (m.i + j) & 0xffff, e, at: now }); G.stats.evs++; } else G.stats.badMsg++; } return; }
@@ -3858,7 +3954,7 @@ const GAME = (() => {
   let HN = null, GN = null, glink = null, lastV = null, lastRes = null, lobbyDirty = false, wl = null, netT = 0, pingT = 0, inT = 0, gOver = false, hostCode = '', hostWarn = '', myIdSolo = -1;
   const gs = { state: 'idle', code: '', name: '', want: 'play', since: 0, timer: 0 };
   let myId = -1, watching = false, paused = false, overT = -1, last = 0, started = false, stats = [], avatarURL = {}, countdownShown = -1, swapBusy = 0;
-  const ui = { nozzle: false, nx: 0, ny: 0, suck: false, shield: false, shieldAim: Math.PI / 2, pulling: false, pull: 0, aim: -1, pick: { active: false, sel: -1, key: false }, touch: false, keys: false, mx: 0, my: 0 };
+  const ui = { nozzle: false, nx: 0, ny: 0, suck: false, suckBtn: false, shield: false, shieldAim: Math.PI / 2, pulling: false, pull: 0, aim: -1, pick: { active: false, sel: -1, key: false }, touch: false, keys: false, mx: 0, my: 0 };
   const once = { card: -1, draw: false, unload: false, abort: false };
   const ptr = new Map(); let mainPtr = null;
   const hint = { step: store.get('hints', '') === 'done' ? 9 : 0, t: 0, shotsAtMe: 0 };
@@ -3868,17 +3964,24 @@ const GAME = (() => {
   /* ---------------- pointer input ---------------- */
   function roleFor(x, y) {
     const L = VIEW.L, u = L.u, me = VIEW.state.me; if (me < 0 || !L.suck) return null;
-    if (Math.hypot(x - L.suck.x, y - L.suck.y) < L.suck.r * 1.22) return 'suck';
+    if (L.suck.r > 0 && Math.hypot(x - L.suck.x, y - L.suck.y) < L.suck.r * 1.22) return 'suck';
     if (Math.hypot(x - L.shield.x, y - L.shield.y) < L.shield.r * 1.15) return ui.pick.active ? null : 'shield';
     for (const it of L.fan) if (Math.hypot(x - it.x, y - it.y) < 24 * u) return 'pick';
     if (mainPtr !== null) return null;
     if (ui.shield) return 'aim';
+    if (CONFIG.dockGrab) { const d = VIEW.dockAt(me); if (Math.hypot(x - d.x, y - d.y) < 30 * u) return 'nozzle'; }   // taking hold of the parked nozzle is not a plunger pull
     return inTray(x, y) ? 'plunger' : 'nozzle';   // two big zones: my tray fires, everywhere else moves the nozzle
   }
   function inTray(x, y) { const L = VIEW.L, P = L.P[VIEW.state.me]; return Math.abs(x - (P.x + 11 * P.s * L.hs)) < 118 * P.s + 6 && y > P.y - 143 * P.s; }   // the tray, and down to the edge of the screen
-  function aimShield(x, y) { const b = VIEW.L.body; if (!b) return; ui.shieldAim = VIEW.phiOfPsi(clamp(Math.atan2(-(y - b.y), x - b.x), y > b.y ? (x > b.x ? 0.02 : Math.PI - 0.02) : 0.02, Math.PI - 0.02)); }
+  function aimShield(x, y) { const b = VIEW.L.body; if (!b || CONFIG.shieldAuto) return; ui.shieldAim = VIEW.phiOfPsi(clamp(Math.atan2(-(y - b.y), x - b.x), y > b.y ? (x > b.x ? 0.02 : Math.PI - 0.02) : 0.02, Math.PI - 0.02)); }
   function defaultAim() {
-    const S = lastV, me = VIEW.state.me; if (!S) return; if (ui.aim >= 0 && ui.aim < S.n && ui.aim !== me) return;
+    const S = lastV, me = VIEW.state.me; if (!S) return;
+    if (CONFIG.smartAim) { // each pull starts on whoever this shot would hurt most; sliding sideways still changes it
+      const Ld = loadedShot(S, S.players[me]); let best = -1, bv = -1;
+      for (const p of S.players) if (p.id !== me) { let m = 0; for (const t of p.tubes) m = Math.max(m, t.length); const v = Ld && !Ld.card && Ld.kind !== 'split' && Ld.color >= 0 ? p.tubes[Ld.color].length * 10 + m : m; if (v > bv) { bv = v; best = p.id; } }
+      ui.aim = best; return;
+    }
+    if (ui.aim >= 0 && ui.aim < S.n && ui.aim !== me) return;
     let best = -1, bv = -1; for (const p of S.players) if (p.id !== me) { let m = 0; for (const t of p.tubes) m = Math.max(m, t.length); if (m > bv) { bv = m; best = p.id; } } ui.aim = best;
   }
   function pickAt(x, y) {
@@ -3901,7 +4004,7 @@ const GAME = (() => {
     const role = roleFor(x, y); if (!role || (role === 'aim' && !ui.shield)) { VIEW.tap(x, y); return; }   // even a touch that does nothing is acknowledged
     const p = { role, sx: x, sy: y, x, y, touch }; ptr.set(e.pointerId, p);
     try { e.target.setPointerCapture(e.pointerId); } catch (err) { }
-    if (role === 'suck') { ui.suck = true; if (ui.shield) VIEW.say('Shield is up: let go of it to suck', x + 70 * VIEW.L.u * VIEW.L.hs, y - 60 * VIEW.L.u); else if (!ui.nozzle) { const d = VIEW.dockAt(VIEW.state.me); VIEW.say('Hold a ball in the pool first', d.x - 40 * VIEW.L.u * VIEW.L.hs, d.y - 56 * VIEW.L.u); } }
+    if (role === 'suck') { ui.suckBtn = ui.suck = true; if (ui.shield) VIEW.say('Shield is up: let go of it to suck', x + 70 * VIEW.L.u * VIEW.L.hs, y - 60 * VIEW.L.u); else if (!ui.nozzle) { const d = VIEW.dockAt(VIEW.state.me); VIEW.say('Hold a ball in the pool first', d.x - 40 * VIEW.L.u * VIEW.L.hs, d.y - 56 * VIEW.L.u); } }
     else if (role === 'shield') { ui.shield = true; AUDIO.play('shieldUp', 0.8); if (!touch) aimShield(ui.mx, ui.my); }
     else if (role === 'pick') { ui.pick.active = true; ui.pick.key = false; ui.pick.sel = pickAt(x, y); AUDIO.play('cardSelect', 0.8); }
     else { mainPtr = e.pointerId; if (role === 'nozzle') ui.nozzle = true; if (role === 'plunger') { ui.pulling = true; ui.pull = 0; defaultAim(); } onMove(e); }
@@ -3927,11 +4030,11 @@ const GAME = (() => {
   }
   function onUp(e) {
     const p = ptr.get(e.pointerId); if (!p) return; ptr.delete(e.pointerId);
-    if (p.role === 'suck') ui.suck = false; else if (p.role === 'shield') { ui.shield = false; AUDIO.play('shieldDown', 0.6); }
+    if (p.role === 'suck') ui.suckBtn = ui.suck = false; else if (p.role === 'shield') { ui.shield = false; AUDIO.play('shieldDown', 0.6); }
     else if (p.role === 'pick') { if (ui.pick.active && ui.pick.sel >= 0 && e.type !== 'pointercancel') usePick(ui.pick.sel); else AUDIO.play('cardCancel', 0.8); ui.pick.active = false; ui.pick.sel = -1; }
     else { if (mainPtr === e.pointerId) mainPtr = null; if (p.role === 'nozzle') ui.nozzle = false; if (p.role === 'plunger') { ui.pulling = false; if (e.type === 'pointercancel') { ui.pull = 0; once.abort = true; } } }
   }
-  function releaseAll() { if (ui.pulling) once.abort = true; ptr.clear(); mainPtr = null; ui.nozzle = ui.suck = ui.shield = ui.pulling = false; ui.pull = 0; ui.pick.active = false; ui.pick.sel = -1; }   // a pause or a lost touch never fires the cannon
+  function releaseAll() { if (ui.pulling) once.abort = true; ptr.clear(); mainPtr = null; ui.nozzle = ui.suck = ui.suckBtn = ui.shield = ui.pulling = false; ui.pull = 0; ui.pick.active = false; ui.pick.sel = -1; }   // a pause or a lost touch never fires the cannon
   function onKey(e, down) {
     const tag = e.target && e.target.tagName; if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;   // typing a name must not play the game
     const k = e.key;
@@ -3941,7 +4044,7 @@ const GAME = (() => {
     if (down && overT > 0.6) { overT = 9; return; }
     if (down && (k === 'p' || k === 'P')) { setPaused(!paused); return; }
     if (paused || VIEW.state.me < 0) return;
-    if (k === ' ' || k === 'Spacebar') { ui.suck = down; ui.keys = true; e.preventDefault(); AUDIO.unlock(); }
+    if (k === ' ' || k === 'Spacebar') { ui.suckBtn = ui.suck = down; ui.keys = true; e.preventDefault(); AUDIO.unlock(); }
     else if (k === 'Shift') { if (ui.shield !== down) AUDIO.play(down ? 'shieldUp' : 'shieldDown', down ? 0.8 : 0.6); ui.shield = down; ui.keys = true; if (down) aimShield(ui.mx, ui.my); }
     else if (k === 'Escape') { if (down) { if (ui.pick.active) { ui.pick.active = false; ui.pick.sel = -1; AUDIO.play('cardCancel', 0.8); } else once.unload = true; } }
     else if ((k >= '1' && k <= '9') || k === 'd' || k === 'D' || k === '0') {
@@ -3952,11 +4055,21 @@ const GAME = (() => {
     }
   }
 
+  /* inputs worked out from the touches each frame. New feel: a nozzle in the pool always sucks, and the shield faces the next shot by itself. */
+  function derive() {
+    if (CONFIG.oneFinger) ui.suck = ui.suckBtn || ui.nozzle;   // old feel: ui.suck is simply the SUCK button or Space, as it always was
+    if (CONFIG.shieldAuto && ui.shield && lastV && VIEW.state.me >= 0) {
+      const me = VIEW.state.me; let best = null, bl = 1e9;
+      for (const sh of lastV.shots) if (sh.to === me && !sh.split) { const left = (1 - sh.t) * (sh.dur || 1); if (left < bl) { bl = left; best = sh; } }
+      if (best) ui.shieldAim = frontAngle(lastV.n, me, best.from);
+    }
+  }
   /* ---------------- frame loop ---------------- */
   function frame(now) {
     requestAnimationFrame(frame);
     let dt = (now - last) / 1000; last = now; if (!(dt > 0)) return; dt = Math.min(dt, 0.05);
     if (mode !== 'solo') netTick(now);
+    derive();
     if (mode === 'guest') { guestFrame(now, dt); return; }
     const sess = room.session; if (!sess) return;
     const S = sess.state, me = meIndex(), frozen = paused && mode === 'solo';   // a hosted game never stops for a menu
@@ -4027,13 +4140,13 @@ const GAME = (() => {
     let h = ''; const key = !ui.touch;
     if (me >= 0 && hint.step < 9 && V.phase === 'play') {
       const p = V.players[me];
-      if (hint.step === 0) { h = 'Hold your ' + (key ? 'mouse button' : 'thumb') + ' over a ball'; if (ui.nozzle && !p.noz.docked) hint.step = 1; }
-      else if (hint.step === 1) h = key ? 'Hold SPACE to suck' : 'Hold SUCK with your other thumb';
-      else if (hint.step === 2) { if (p.ammo.length || p.loaded) hint.step = 3; else h = 'Caged balls are ammo: knock a ball loose and it is yours'; hint.t += dt; if (hint.t > 6) h = ''; }
+      if (hint.step === 0) { h = CONFIG.oneFinger ? 'Press on a ball and hold: it comes to you' : 'Hold your ' + (key ? 'mouse button' : 'thumb') + ' over a ball'; if (ui.nozzle && !p.noz.docked) hint.step = 1; }
+      else if (hint.step === 1) h = CONFIG.oneFinger ? (CONFIG.yank ? 'Keep holding… then tug away to pop it early' : 'Keep holding: it pops in') : key ? 'Hold SPACE to suck' : 'Hold SUCK with your other thumb';
+      else if (hint.step === 2) { if (p.ammo.length || p.loaded) hint.step = 3; else h = CONFIG.onlyKnock ? 'Caged balls are ammo for your cannon' : 'Caged balls are ammo: knock a ball loose and it is yours'; hint.t += dt; if (hint.t > 6) h = ''; }
       else if (hint.step === 3) h = 'Pull back on your tray, let go to fire';
       else if (hint.step === 4) { if (V.shots.some(s => s.to === me)) hint.step = 5; }
-      else if (hint.step === 5) h = key ? 'Hold SHIFT, point at the arrow' : 'Hold SHIELD, aim at the arrow';
-      else if (hint.step === 6) { h = 'Fill any one tube to win'; hint.t += dt; if (hint.t > 5) { hint.step = 9; store.set('hints', 'done'); } }
+      else if (hint.step === 5) h = CONFIG.shieldAuto ? (key ? 'Hold SHIFT to block the shot' : 'Hold SHIELD to block the shot') : key ? 'Hold SHIFT, point at the arrow' : 'Hold SHIELD, aim at the arrow';
+      else if (hint.step === 6) { h = 'Fill any one tube to win'; hint.t += dt; if (hint.t > 5) { hint.step = 9; store.set('hints.' + myFeel, 'done'); } }
     }
     VIEW.state.hint = h;
   }
@@ -4335,6 +4448,7 @@ const GAME = (() => {
     const code = gs.code, name = gs.name, want = gs.want; leaveGame(true); joinOpen(code); $('jname').value = name; netFail(why === 'name' ? 'bad' : why, () => joinGo(code, name, want));
   }
   function gStart(fresh) {
+    if (GN && GN.feel) setFeel(feelKey(), GN.feel);   // I keep my own controls; the rules are the host's
     if (fresh) { stats = []; for (let i = 0; i < CONFIG.maxPlayers; i++) stats.push({ pops: 0, shots: 0, hits: 0, blocks: 0 }); hint.shotsAtMe = 0; ui.aim = -1; paused = false; releaseAll(); lastRes = null; AUDIO.play('start', 0.9); }
     guestScreen();
   }
@@ -4368,6 +4482,7 @@ const GAME = (() => {
     const code = gs.code, name = gs.name, want = gs.want; leaveGame(true); joinOpen(code); $('jname').value = name; netFail(why, () => joinGo(code, name, want));   // "Back" lands on the join sheet, code still there to correct
   }
   function leaveGame(quiet) { // back to my own table
+    setFeel(feelKey());   // my own rules again
     gs.dial = (gs.dial || 0) + 1; clearTimeout(gs.timer); const l = glink; glink = null;
     if (l && l.open && !quiet) l.send({ t: 'bye' });
     gs.state = 'idle'; gs.since = 0; setTimeout(() => { if (gs.state === 'idle' && mode !== 'host') LINK.stop(); }, 350);
@@ -4376,11 +4491,26 @@ const GAME = (() => {
     noteOff(); renderLobby(undefined, true); show('lobby');
   }
 
-  const TUNE = [['suckTime', 0.2, 2, 0.02], ['contest', 0, 1, 0.05], ['suckRange', 10, 60, 1], ['lockTime', 0, 1.5, 0.05], ['lockBreak', 20, 120, 2], ['surgeMax', 0, 3, 0.1], ['hoseTime', 0.15, 1.2, 0.05],
+  const TUNE = [['suckTime', 0.2, 2, 0.02], ['yankAt', 0.2, 1, 0.05], ['yankSpeed', 20, 300, 5], ['chainBoost', 0, 0.4, 0.02], ['contest', 0, 1, 0.05], ['suckRange', 10, 60, 1], ['lockTime', 0, 1.5, 0.05], ['lockBreak', 20, 120, 2], ['surgeMax', 0, 3, 0.1], ['hoseTime', 0.15, 1.2, 0.05],
     ['shotTime', 0.5, 3, 0.05], ['fireCooldown', 0, 2, 0.05], ['shieldArc', 0.1, 1, 0.05], ['meterPerShot', 0.02, 1, 0.005], ['mirrorTime', 0.5, 8, 0.25],
     ['armBasePerSec', 0, 3, 0.05], ['armPerPlayerPerSec', 0, 0.6, 0.01], ['armOnReturn', 0, 1, 0.02], ['poolAmmoMaxFrac', 0.05, 0.9, 0.01], ['ballsPerColorPerPlayer', 1, 5, 0.25], ['startCards', 0, 5, 1], ['cardEarn', 1, 12, 1], ['superTime', 3, 40, 1],
     ['botSpeedMul', 0.3, 2.5, 0.05], ['botPauseMul', 0.2, 3, 0.05], ['zoomAim', 0, 0.9, 0.05], ['zoomPool', 0, 0.8, 0.05], ['lensMag', 0, 0.5, 0.01], ['tubeKick', 0, 10, 0.2], ['jolt', 0, 20, 0.5], ['resultsCountdown', 3, 60, 1]];
   let tuneOpen = false;
+  /* "Try: new feel / old feel": one switch for everything in FEELS (sim.js). Remembered on this device. */
+  let myFeel = 'new', myGame = 'simple';
+  const feelKey = () => myFeel === 'old' ? 'old' : myGame === 'full' ? 'newfull' : 'new';
+  function chooseFeel(name, game, quiet) {
+    if (room.phase === 'round') return;
+    myFeel = name === 'old' ? 'old' : 'new'; if (game) myGame = game === 'full' ? 'full' : 'simple';
+    setFeel(feelKey(), mode === 'guest' && GN && GN.feel ? GN.feel : undefined); store.set('feel', myFeel); store.set('game', myGame);
+    $('feelnew').classList.toggle('sel', myFeel === 'new'); $('feelold').classList.toggle('sel', myFeel === 'old');
+    $('gamerow').style.display = myFeel === 'new' ? '' : 'none'; $('gsimple').classList.toggle('sel', myGame === 'simple'); $('gfull').classList.toggle('sel', myGame === 'full');
+    $('feelnote').textContent = myFeel === 'old' ? 'The full game as it was: SUCK button, aimed shield, cards and powers.' : myGame === 'simple' ? 'Press a ball and hold. Fill a tube of 4. Caged balls are ammo. Nothing else.' : 'New controls, with cards, power balls and the mirror back on.';
+    const kp = document.querySelector('.keys'); if (kp) kp.textContent = myFeel === 'new' ? (myGame === 'simple' ? 'Desktop: hold the mouse on a ball · Shift shields' : 'Desktop: hold the mouse on a ball · Shift shields · 1–5 cards · D draws · Esc cancels') : 'Desktop: mouse drags · Space sucks · Shift shields · 1–5 cards · D draws · Esc cancels';
+    const box = $('tune'); if (box.dataset.built) { box.dataset.built = ''; $('tunelist').textContent = ''; if (tuneOpen) { tuneOpen = false; toggleTune(); } }   // the sliders show the new numbers
+    hint.step = store.get('hints.' + myFeel, '') === 'done' ? 9 : 0; hint.t = 0;
+    if (!quiet) AUDIO.play('button', 0.8);
+  }
   function toggleTune() {
     tuneOpen = !tuneOpen; const box = $('tune'); box.classList.toggle('on', tuneOpen);
     if (tuneOpen && !box.dataset.built) {
@@ -4393,9 +4523,10 @@ const GAME = (() => {
   function start() {
     const canvas = $('stage'); VIEW.init(canvas);
     try { ui.touch = window.matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0; } catch (e) { }
+    chooseFeel(store.get('feel', 'new'), store.get('game', 'simple'), true); $('feelnew').onclick = () => chooseFeel('new'); $('feelold').onclick = () => chooseFeel('old'); $('gsimple').onclick = () => chooseFeel('new', 'simple'); $('gfull').onclick = () => chooseFeel('new', 'full');
     VIEW.state.hand = store.get('hand', 'R') === 'L' ? 'L' : 'R'; VIEW.state.haptics = store.get('vib', '1') !== '0'; AUDIO.setMute(store.get('mute', '0') === '1'); $('mute').classList.toggle('off', AUDIO.muted);
     let r = joinHuman(room, store.get('name', '')); if (!r.ok) r = joinHuman(room, ''); myId = r.seat.id;
-    const lvl = store.get('level', 'easy'); for (let i = 0; i < 3; i++) addBot(room, lvl);   // a first game is against easy bots
+    const lvl = store.get('level', 'easy'); for (let i = 0; i < (store.get('feel', 'new') === 'old' ? 3 : 2); i++) addBot(room, lvl);   // new feel opens on a smaller table: two bots   // a first game is against easy bots
     canvas.addEventListener('pointerdown', onDown); canvas.addEventListener('pointermove', onMove); canvas.addEventListener('pointerup', onUp); canvas.addEventListener('pointercancel', onUp);
     for (const t of ['touchstart', 'touchmove', 'touchend']) canvas.addEventListener(t, e => e.preventDefault(), { passive: false });
     for (const t of ['contextmenu', 'gesturestart', 'gesturechange', 'dblclick', 'selectstart']) document.addEventListener(t, e => { if (!(e.target && e.target.tagName === 'INPUT')) e.preventDefault(); }, { passive: false });

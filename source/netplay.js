@@ -12,6 +12,7 @@ const st = E.state;
    GPU draw is switched off on every page (game, networking, interpolation and scene-building all still run); screenshots switch it back on. */
 const draw = (d, on) => d.page.evaluate(on => { const r = VIEW.app.renderer; if (!r.__render) r.__render = r.render; r.render = on ? r.__render : () => { }; }, on);
 const shot = async (d, name) => { await draw(d, true); await sleep(250); await d.page.screenshot({ path: E.SHOTS + '/' + name + '.png' }); };
+const FEELQ = process.env.FEEL || 'new', BOTS0 = FEELQ === 'old' ? 3 : 2;   // the new feel opens on a smaller table (two bots), and its Simple game has no cards
 /* a simple player for a guest (or the host): drags the nozzle to the nearest ball it may take, sucks, and fires now and then */
 const autoplay = d => d.page.evaluate(() => { clearInterval(window.__auto); let k = 0; window.__auto = setInterval(() => {
   const V = GAME.lastV, me = GAME.me, ui = GAME.ui; if (!V || me < 0 || V.phase !== 'play' || !VIEW.L || VIEW.state.me !== me) { ui.nozzle = ui.suck = ui.pulling = false; return; }
@@ -71,7 +72,7 @@ S.basic = async b => {
     for (const b of T.snaps) { const V = decodeSnap(b); if (!V) continue; V.players.forEach((p, i) => { if (p.cards.length) { if (i === V.viewer) hands++; else others++; } }); }
     for (const s of T.msgs) { const m = JSON.parse(s); if (m.t === 'ev') for (const e of m.e) if (e.type === 'draw' && e.player !== me) { draws++; if (e.card === null || e.bad) hidden++; } }
     return { msgs: T.msgs.length, snaps: T.snaps.length, kinds: [...new Set(T.msgs.map(s => JSON.parse(s).t))].join(), hands, others, draws, hidden, hasSeed: /seed/i.test(all) || all.includes(String(L.seed)) || all.includes(String(L.rseed)), hasTok: L.tok.some(t => all.includes(t)), keys: [...new Set(all.match(/"[a-zA-Z]+":/g))].join('') }; }, leak);
-  ok(got.others === 0 && got.hands > 0 && got.draws === got.hidden && !got.hasSeed && !got.hasTok, 'received data: ' + got.snaps + ' snapshots, ' + got.msgs + ' messages (' + got.kinds + '); other hands in them: ' + got.others + '; others\' draws ' + got.draws + ' all hidden; seed: ' + got.hasSeed + '; tokens: ' + got.hasTok);
+  ok(got.others === 0 && (got.hands > 0 || FEELQ === 'new') && got.draws === got.hidden && !got.hasSeed && !got.hasTok, 'received data: ' + got.snaps + ' snapshots, ' + got.msgs + ' messages (' + got.kinds + '); other hands in them: ' + got.others + '; others\' draws ' + got.draws + ' all hidden; seed: ' + got.hasSeed + '; tokens: ' + got.hasTok);
   await T.close();
 };
 
@@ -80,7 +81,7 @@ S.table = async b => {
   for (const n of [3, 7]) {
     console.log('\n== table: host + ' + n + ' guests');
     const T = await table(b, n), H = T.H; let s = await st(H);
-    ok((s.seats.match(/:/g) || []).length === (n === 7 ? 8 : 7) && (s.seats.match(/:h/g) || []).length === n + 1, 'lobby: ' + s.seats);
+    ok((s.seats.match(/:/g) || []).length === (n === 7 ? 8 : n + 1 + BOTS0) && (s.seats.match(/:h/g) || []).length === n + 1, 'lobby: ' + s.seats);
     if (n === 7) {
       ok(!/:b/.test(s.seats) && await H.page.evaluate(() => document.getElementById('addbot').disabled), 'full table of people: every bot has left and no bot can be added');
       const dupe = await mk(b, 'dupe'); await E.join(dupe, T.code, 'guest 3'); ok(await until(dupe, () => /taken/.test(document.getElementById('jmsg').textContent)), 'name clash (ignoring case) asks for another: "' + await dupe.page.evaluate(() => document.getElementById('jmsg').textContent) + '"');
@@ -212,7 +213,7 @@ S.rooms = async b => {
   await T1.H.page.click('#play'); await sleep(1500); const a = await st(T1.gs[0]), c = await st(T2.gs[0]);
   ok(a.phase === 'round' && c.phase === 'lobby' && /Zed:h/.test((await st(T2.H)).seats) && !/Zed/.test(a.seats), 'room 1 plays while room 2 is still in its lobby; a rename in room 2 stays in room 2');
   await T2.H.page.click('#play'); await sleep(1500); for (const d of T1.all.concat(T2.all)) await autoplay(d); await sleep(4000);
-  const h1 = await hostInfo(T1.H), h2 = await hostInfo(T2.H); ok(!h1.audit && !h2.audit && h1.players.length === 6 && h2.players.length === 6 && Math.abs(h1.t - h2.t) > 0.5, 'both rounds run independently (clocks ' + h1.t.toFixed(1) + ' s and ' + h2.t.toFixed(1) + ' s)');
+  const h1 = await hostInfo(T1.H), h2 = await hostInfo(T2.H); ok(!h1.audit && !h2.audit && h1.players.length === 3 + BOTS0 && h2.players.length === 3 + BOTS0 && Math.abs(h1.t - h2.t) > 0.5, 'both rounds run independently (clocks ' + h1.t.toFixed(1) + ' s and ' + h2.t.toFixed(1) + ' s)');
   await T1.close(); await T2.close();
 };
 

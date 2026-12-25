@@ -111,7 +111,7 @@ const VIEW = (() => {
       let cy0 = ins.t + (top0 - ins.t) * (portrait ? 0.635 : 0.66), R0 = portrait ? Math.min(W * 0.35, (top0 - ins.t) * 0.25) : Math.min(W * 0.2, (top0 - ins.t) * 0.33);
       // opponents on the front half-ellipse
       let ecy = cy0 + R0 * (portrait ? 0.35 : 0.75); const rx = (W - ins.l - ins.r) / 2 - (portrait ? 36 : land ? 126 : 150) * u;
-      let so0 = (portrait ? 0.66 : land ? 0.5 : 0.46) * u, ry = 0;
+      let so0 = (portrait ? (CONFIG.bigOpp && n <= 3 ? 0.92 : 0.66) : land ? 0.5 : 0.46) * u, ry = 0;   // bigOpp: at a small table the opponents can be nearly my size
       const cx2 = phi => land && n > 2 ? clamp((1 - 2 * phi / Math.PI) * n / (n - 2), -1, 1) : Math.cos(phi);   // a phone on its side spaces the row evenly
       for (let it = 0; it < 3; it++) { // biggest opponent size at which neighbours on the arc do not overlap
         ry = land ? 8 * u : ecy - ins.t - 124 * so0 - 4; let fit = 9;
@@ -147,6 +147,7 @@ const VIEW = (() => {
       o.keys = !!(ui && !ui.touch);   // mouse and keyboard: Space and Shift do the work, so the two big thumb buttons shrink to keycaps
       o.suck = o.keys ? { x: bx + d * 40 * u, y: H - ins.b - 40 * u, r: 28 * u } : { x: bx + d * 60 * u, y: H - ins.b - 62 * u, r: 47 * u };
       o.shield = o.keys ? { x: bx + d * 40 * u, y: H - ins.b - 108 * u, r: 26 * u } : { x: bx + d * 48 * u, y: H - ins.b - 164 * u, r: 37 * u };
+      if (CONFIG.oneFinger) { o.shield = o.keys ? o.suck : { x: bx + d * 58 * u, y: H - ins.b - 66 * u, r: 47 * u }; o.suck = { x: -999, y: -999, r: 0 }; }   // no SUCK button: SHIELD gets the big corner
       o.fan = [];
     }
     o.sc = o.R / V.poolR;
@@ -160,7 +161,7 @@ const VIEW = (() => {
   function s2w(x, y) { const c = Math.cos(L.theta), s = Math.sin(L.theta), dx = (x - L.cx) / L.sc, dy = (y - L.cy) / L.sc; return { x: dx * c + dy * s, y: -dx * s + dy * c }; }
   const TUBE_X_ME = [-78, -45, -12], TUBE_X_OP = [-33, 0, 33];
   function tubeBottom(i, c) { const p = L.P[i]; return p.me ? { x: p.x + TUBE_X_ME[c] * p.s * L.hs, y: p.y } : { x: p.x + TUBE_X_OP[c] * p.s, y: p.y + 80 * p.s }; }
-  function slot(i, c, k) { const b = tubeBottom(i, c), s = L.P[i].s; return { x: b.x, y: b.y - (13 + 22 * k) * s, r: 10 * s }; }
+  function slot(i, c, k) { const b = tubeBottom(i, c), s = L.P[i].s, st2 = 110 / CONFIG.tubeCap; return { x: b.x, y: b.y - (2 + st2 / 2 + st2 * k) * s, r: Math.min(11.5, st2 * 0.455) * s }; }   // the tube is the same height whatever it holds: fewer slots, bigger balls
   function ammoSlot(i, k) { // k = 0 is next to fire (nearest the cannon)
     const p = L.P[i]; return p.me ? { x: p.x + 30 * p.s * L.hs, y: p.y - (75 - 22 * k) * p.s, r: 10 * p.s } : { x: p.x + 47 * p.s, y: p.y - (84 - 11 * k) * p.s, r: 4.6 * p.s };
   }
@@ -197,9 +198,11 @@ const VIEW = (() => {
   function chunk(tex, x, y, vx, vy, size, life, o) { if (st.parts.length > 220) return; o = o || {}; st.parts.push({ tex, x, y, vx, vy, t: 0, life, size, rot: o.rot || 0, vr: o.vr || 0, grav: o.grav || 0, grow: o.grow || 0, a: o.a || 1, col: o.col }); }
   function ring(x, y, col, size, life) { st.parts.push({ x, y, vx: 0, vy: 0, t: 0, life: life || 0.3, size, col, ring: true }); }
   function float(x, y, str, col, size) { st.floats.push({ x, y, str, col: col === undefined ? INKN : col, size: size || 13, t: 0, id: (float.n = (float.n || 0) + 1) % 24 }); }
+  /* quietText: a power's description is shown the first three times it is met, after that only its name */
+  function fresh(kind, id) { const m = st.met || (st.met = {}), r = m[kind] || (m[kind] = { n: 0, last: null }); if (r.last !== id) { r.last = id; r.n++; } return r.n <= 3; }
   function hitText(main, sub) { // stacked near my tubes; merges repeats
     const h = st.hits.find(h => h.main === main && h.sub === sub && h.t < 0.5); if (h) { h.n++; h.t = 0; return; }
-    st.hits.push({ main, sub, t: 0, n: 1 }); if (st.hits.length > 3) st.hits.shift();
+    st.hits.push({ main, sub, t: 0, n: 1 }); if (st.hits.length > (CONFIG.quietText ? 1 : 3)) st.hits.shift();   // new feel: one message at a time
   }
   function jolt(i, amp, dx, dy, f) { const vp = st.vp[i]; if (vp) vp.jolt = { t: 0, amp, dx, dy, f: f || 2.2 }; }
   function buzz(ms) { if (st.haptics && navigator.vibrate) { try { navigator.vibrate(ms); } catch (e) { } } }
@@ -235,7 +238,7 @@ const VIEW = (() => {
       eventAudio = hush; if (!hush && AUDIO.event) { try { AUDIO.event(e, me, panOf); eventAudio = true; } catch (err) { eventAudio = false; } }
       const mine = e.player === me || e.target === me, vol = mine ? 1 : 0.22;
       switch (e.type) {
-        case 'pop': { const vp = st.vp[e.player]; vp.gulp = 1; if (e.player === me) { ring(vp.nx, vp.ny, BALL_COLS[e.color].hex, 26 * L.u, 0.22); burst(vp.nx, vp.ny, 6, 0xffffff, 90, 0.25, 4); } else ring(vp.nx, vp.ny, BALL_COLS[e.color].hex, 15 * L.u, 0.18);
+        case 'pop': { const vp = st.vp[e.player]; vp.gulp = 1; if (e.player === me) { const ch = Math.min(e.chain || 0, 5); ring(vp.nx, vp.ny, BALL_COLS[e.color].hex, (26 + 3 * ch + (e.snap ? 8 : 0)) * L.u, 0.22); burst(vp.nx, vp.ny, e.snap ? 10 : 6, 0xffffff, e.snap ? 130 : 90, 0.25, 4); if (e.snap) ring(vp.nx, vp.ny, 0xffffff, 16 * L.u, 0.14); st.chain = { n: e.chain || 0, t: 0 }; } else ring(vp.nx, vp.ny, BALL_COLS[e.color].hex, 15 * L.u, 0.18);
           sfx('pop', e.player === me ? 1 : 0.2, vp.nx); if (e.player === me) buzz(10); break; }
         case 'superEnd': if (e.player === me) sfx('superOff', 0.7); break;
         case 'mirrorEnd': if (e.player === me) sfx('mirrorEnd', 0.7); break;
@@ -287,6 +290,7 @@ const VIEW = (() => {
         case 'quake': sfx('quake', 0.8); for (let i = 0; i < V.n; i++) jolt(i, 6, 0, 1, 4); float(L.cx, L.cy - L.R - 12, 'Tremor!', INKN, 15); break;
         case 'win': { let wc = 0; V.players[e.player].tubes.forEach((t, c) => { if (t.length >= CONFIG.tubeCap) wc = c; }); st.win = { who: e.player, t: 0, color: wc }; st.vp[e.player].kick[wc] = { t: 0, amp: CONFIG.tubeKickFourth }; if (e.player === me) buzz([20, 40, 20, 40, 60]); break; }
         case 'drawReady': if (e.player === me) sfx('tick', 0.8); break;
+        case 'deal': if (e.player === me) { sfx('cardDraw', 0.8, L.shield.x); float(L.shield.x + 30 * L.hs * L.u, L.shield.y - 100 * L.u, e.n === 1 ? 'Cards are in play' : 'New card', INKN, 13); } break;
       }
     }
     eventAudio = false;
@@ -425,7 +429,7 @@ const VIEW = (() => {
     // per-player animation state
     for (let i = 0; i < V.n; i++) {
       const p = V.players[i], vp = st.vp[i];
-      for (let c = 0; c < CONFIG.colors; c++) { vp.inten[c] += (CONFIG.tubeIntensity[Math.min(p.tubes[c].length, CONFIG.tubeCap)] - vp.inten[c]) * Math.min(1, dt * CONFIG.tubeEase); if (vp.kick[c]) vp.kick[c].t += dt; }
+      for (let c = 0; c < CONFIG.colors; c++) { vp.inten[c] += (CONFIG.tubeIntensity[Math.round(Math.min(p.tubes[c].length, CONFIG.tubeCap) * 5 / CONFIG.tubeCap)] - vp.inten[c]) * Math.min(1, dt * CONFIG.tubeEase); if (vp.kick[c]) vp.kick[c].t += dt; }
       if (vp.akick) vp.akick.t += dt; if (vp.jolt) { vp.jolt.t += dt; if (vp.jolt.t > CONFIG.joltTime * 2.5) vp.jolt = null; }
       if (vp.wash) { vp.wash.t += dt; if (vp.wash.t > 0.5) vp.wash = null; }
       if (vp.tip) { vp.tip.t += dt; if (vp.tip.t > TIP_T) vp.tip = null; }
@@ -501,10 +505,25 @@ const VIEW = (() => {
         const tex = T['shell_' + POWERS[p.superKind].shell] || T.shell_cage; if (tex) spr(lay.s2, tex, tx, ty, vp.ns * 0.42);
       }
     }
+    if (me >= 0 && CONFIG.yank && V.players[me].target >= 0) { // ready to snap: once the ball is giving way a bright ring closes round it
+      const b = V.balls[V.players[me].target], q = st.bv[b.id], pr = b.prog && b.prog[me] || 0;
+      if (q && b.state === POOL) { const k = clamp(pr / CONFIG.yankAt, 0, 1), ripe = pr >= CONFIG.yankAt, rr = q.r * (1.95 - 0.6 * k) + (ripe ? Math.sin(st.time * 26) * 1.2 * L.u : 0);
+        g2.lineStyle({ width: (ripe ? 3 : 1.6) * L.u, color: ripe ? 0xffffff : BALL_COLS[b.color].hex, alpha: ripe ? 1 : 0.35 + 0.4 * k, cap: PIXI.LINE_CAP.ROUND }); g2.moveTo(q.x + rr, q.y); g2.arc(q.x, q.y, rr, 0, TAU * (ripe ? 1 : k)); g2.lineStyle(0); }
+    }
+    if (me >= 0 && CONFIG.nozzleGauge && V.phase === 'play' && L.portrait) { // my tubes again as rows of big dots, on the side my playing hand never covers. A phone on its side already has the rack beside the pool.
+      const p = V.players[me], u = L.u, cap = CONFIG.tubeCap, g = lay.g3, r = 8 * u, stp = 19 * u, pad = 7 * u, w = cap * stp + pad * 2 - (stp - 2 * r), h = CONFIG.colors * stp + pad * 2 - (stp - 2 * r);
+      const x0 = L.hs > 0 ? L.ins.l + 8 * u : L.W - L.ins.r - 8 * u - w, y0 = Math.min(L.cy + L.R * 0.92, L.shield.y - L.shield.r - 10 * u - h);   // in the corner under the pool's rim, a glance away from the balls
+      panel(g, x0, y0, w, h, 1);
+      for (let c = 0; c < CONFIG.colors; c++) { const n = Math.min(cap, p.tubes[c].length), y = y0 + pad + r + c * stp;
+        if (n === cap - 1) { g.beginFill(BALL_COLS[c].hex, 0.22); g.drawRoundedRect(x0 + 2 * u, y - r - 1.5 * u, w - 4 * u, 2 * r + 3 * u, r); g.endFill(); }   // one to go: the whole row lights
+        for (let k = 0; k < cap; k++) { const x = x0 + pad + r + k * stp;
+          if (k < n) { g.beginFill(INKN, 1); g.drawCircle(x, y, r); g.endFill(); g.beginFill(BALL_COLS[c].hex, 1); g.drawCircle(x, y, r - 1.6 * u); g.endFill(); }
+          else { g.beginFill(INKN, 0.13); g.drawCircle(x, y, r * 0.62); g.endFill(); } } }
+    }
     if (me >= 0 && ui && ui.nozzle && st.vp[me].out > 0.6) { // the ball my nozzle would take: a thin ring, grey when that tube is full
       const p = V.players[me]; let cb = p.target >= 0 ? V.balls[p.target] : null;
       if (!cb) { let bs = 1e9; for (const b of V.balls) { if (b.state !== POOL) continue; const d = Math.hypot(b.x - p.noz.x, b.y - p.noz.y); if (d > CONFIG.suckRange) continue; const s2 = d + (canTake(p, b) ? 0 : CONFIG.fullPenalty); if (s2 < bs) { bs = s2; cb = b; } } }
-      if (cb && st.bv[cb.id] && !isAmmo(cb)) { // five pips over the ball: how full my tube of this colour is
+      if (cb && st.bv[cb.id] && !isAmmo(cb) && !CONFIG.nozzleGauge) { // five pips over the ball: how full my tube of this colour is
         const q = st.bv[cb.id], u = L.u, n = p.tubes[cb.color].length, cap5 = CONFIG.tubeCap || 5, w = (cap5 * 10 + 8) * u, x0 = clamp(q.x - w / 2, 4, L.W - w - 4), y0 = q.y - q.r * 1.35 - 19 * u, g = lay.g3;
         panel(g, x0, y0, w, 15 * u, 1);
         for (let k = 0; k < cap5; k++) { const x = x0 + (9 + k * 10) * u, y = y0 + 7.5 * u; g.beginFill(INKN, k < n ? 1 : 0.22); g.drawCircle(x, y, 4.3 * u); g.endFill(); if (k < n) { g.beginFill(BALL_COLS[cb.color].hex, 1); g.drawCircle(x, y, 3.2 * u); g.endFill(); } }
@@ -634,17 +653,17 @@ const VIEW = (() => {
     const tb = p.target >= 0 ? V.balls[p.target] : null;
     let lb = tb, faint = false;
     if (!lb && ui.nozzle && !ui.suck) { let bd = 26 * u; for (const b of V.balls) if (b.state === POOL && isAmmo(b) && st.bv[b.id]) { const q = st.bv[b.id], d = Math.hypot(q.x - st.vp[me].nx, q.y - st.vp[me].ny); if (d < bd) { bd = d; lb = b; faint = true; } } }
-    if (lb && isAmmo(lb) && lb.state === POOL && st.bv[lb.id]) {
-      const q = st.bv[lb.id], nm = powerText(lb.kind, lb.color, lb.to, 'name'), full = p.locked && !faint, w = (full ? 150 : 96) * u, h = (full ? 34 : 20) * u;
+    if (lb && isAmmo(lb) && lb.state === POOL && st.bv[lb.id] && !CONFIG.onlyKnock) {   // with only plain knocks there is nothing to name
+      const q = st.bv[lb.id], nm = powerText(lb.kind, lb.color, lb.to, 'name'), full = p.locked && !faint && !(CONFIG.quietText && !fresh('b' + lb.kind, lb.id)), w = (full ? 150 : 96) * u, h = (full ? 34 : 20) * u;
       const x = clamp(q.x, w / 2 + 4, W - w / 2 - 4), y = Math.max(L.ins.t + h / 2 + 4, q.y - q.r - 16 * u - h / 2 - (ui.touch ? 34 * u : 0));
       panel(g3, x - w / 2, y - h / 2, w, h, faint ? 0.6 : 1);
       txt('lbn', nm, x, full ? y - 7 * u : y, 12.5 * u, { alpha: faint ? 0.75 : 1 }); if (full) txt('lbd', powerText(lb.kind, lb.color, lb.to, 'desc'), x, y + 8 * u, 9.5 * u, { bold: false });
     }
     if (p.superT > 0 && p.superT <= 5 && Math.ceil(p.superT) !== st.superSec) { st.superSec = Math.ceil(p.superT); AUDIO.play('superTick', 0.7, 0, st.superSec); } else if (p.superT > 5) st.superSec = 0;
     const Ld = loadedShot(V, p), key = loadedKey(Ld);
-    if (key !== st.lastLoadedKey) { st.lastLoadedKey = key; st.cannonLabelT = CONFIG.cannonDescTime; }
-    if (ui.pulling) st.cannonLabelT = Math.max(st.cannonLabelT, 0.5); else st.cannonLabelT = Math.max(0, st.cannonLabelT - dt);
-    if (Ld && mc && !p.shield) {
+    if (key !== st.lastLoadedKey) { st.lastLoadedKey = key; st.cannonLabelT = CONFIG.quietText && Ld && !fresh('c' + (Ld.card || Ld.kind), key) ? 0 : CONFIG.cannonDescTime; }
+    if (ui.pulling && !(CONFIG.quietText && Ld && !Ld.card && Ld.kind === 'knock')) st.cannonLabelT = Math.max(st.cannonLabelT, 0.5); else st.cannonLabelT = Math.max(0, st.cannonLabelT - dt);
+    if (Ld && mc && !p.shield && !(CONFIG.onlyKnock && !Ld.card)) {   // with only plain knocks the loaded ball's colour says it all
       const nm = Ld.card ? CARDS[Ld.card].name : powerText(Ld.kind, Ld.color, Ld.to, 'name'), ds = Ld.card ? CARDS[Ld.card].desc : powerText(Ld.kind, Ld.color, Ld.to, 'desc');
       const da = clamp(st.cannonLabelT * 3, 0, 1), s = L.P[me].s, w = lerp(88, Ld.card ? 196 : 158, da) * u, h = lerp(19, 33, da) * u;
       const x = clamp(mc.x + 46 * s * hs + (hs > 0 ? w / 2 : -w / 2), w / 2 + 4, W - w / 2 - 4), y = mc.y - 58 * s;
@@ -654,16 +673,16 @@ const VIEW = (() => {
     // side-thumb buttons. Meters live on the thing they belong to.
     const B = (b, down, tint, ico, label, key) => { spr(lay.s3, down ? T.btnDown : T.btnUp, b.x, b.y + 2 * u, b.r / 48, b.r / 48, 0, 1, tint); spr(lay.s3, ico, b.x, b.y + (down ? 2 : -3) * u - 4 * u, b.r / 48 * 0.95); txt(key, label, b.x, b.y + b.r * 0.52 + (down ? 4 : 0) * u, (L.keys ? 8 : 9.5) * u); };
     const picking = ui.pick && ui.pick.active;
-    B(L.suck, ui.suck, 0x9fe0d0, T.icoSuck, L.keys ? 'SPACE' : 'SUCK', 'bs');
+    if (L.suck.r > 0) B(L.suck, ui.suck, 0x9fe0d0, T.icoSuck, L.keys ? 'SPACE' : 'SUCK', 'bs');
     const mir = p.mirror > 0;
     if (picking) B(L.shield, false, 0xf2b8a8, T.icoX, 'CANCEL', 'bsh'); else B(L.shield, ui.shield, mir ? 0xeaf1fb : 0xf3dc9a, T.icoShield, L.keys ? 'SHIFT' : mir ? 'MIRROR' : 'SHIELD', 'bsh');
     const mr = L.shield.r + 5 * u, frac = mir ? p.mirror / CONFIG.mirrorTime : p.meter;   // mirror charge: a ring round the shield button
-    g3.lineStyle({ width: 4 * u, color: INKN, alpha: 0.18 }); g3.drawCircle(L.shield.x, L.shield.y, mr);
+    if (CONFIG.meterPerShot > 0) { g3.lineStyle({ width: 4 * u, color: INKN, alpha: 0.18 }); g3.drawCircle(L.shield.x, L.shield.y, mr); }
     if (frac > 0.001) { g3.lineStyle({ width: 4 * u, color: mir ? 0x7f9cc4 : 0xc9a23a, alpha: 1, cap: PIXI.LINE_CAP.ROUND }); g3.moveTo(L.shield.x, L.shield.y - mr); g3.arc(L.shield.x, L.shield.y, mr, -Math.PI / 2, -Math.PI / 2 + TAU * frac); }
     g3.lineStyle(0);
     // card fan: draw pile first (fills as you earn the next draw), then the loaded card, then the hand
     const items = L.fan; items.length = 0;
-    items.push({ kind: 'draw', tex: T.cardDeck, ready: p.draws > 0 && p.cards.length < CONFIG.maxHand });
+    if (CONFIG.cardsOn) items.push({ kind: 'draw', tex: T.cardDeck, ready: p.draws > 0 && p.cards.length < CONFIG.maxHand });
     if (p.loaded) items.push({ kind: 'loaded', card: p.loaded, tex: T['card_' + p.loaded] });
     p.cards.forEach((c, idx) => items.push({ kind: 'card', card: c, idx, tex: T['card_' + c] }));
     const fr = 82 * u, a0 = -100, stepA = Math.min(24, 118 / Math.max(1, items.length - 1));
@@ -689,7 +708,9 @@ const VIEW = (() => {
       else { const c = CARDS[it.card]; spr(lay.s3, c.tossed ? T.mkTossed : T.mkInstant, x + 18 * u, y + 17 * u, u * 1.15);
         txt('pkn', c.name, x + 32 * u, y + 17 * u, 16 * u, { ax: 0 }); txt('pkd', it.kind === 'loaded' ? 'In the cannon — let go to take it back' : c.desc + (c.tossed ? ' · fire it' : ''), x + w / 2, y + 36 * u, 9.6 * u, { bold: false }); }
     }
-    if (st.hint) { const w = Math.min(W - 16, (st.hint.length * 6.6 + 30) * u), x = L.land ? clamp(L.P[me].x - 40 * u * hs - w / 2, 8, W - w - 8) : clamp(Math.min(L.cx - w / 2, mc && Ld ? mc.x - 14 * u - w : 1e9), 8, W - w - 8), y = L.land ? L.P[me].y - 150 * L.P[me].s - 34 * u : Math.min(L.cy + L.R - 16 * u, L.P[me].y - 172 * L.P[me].s - 48 * u); panel(g3, x, y, w, 24 * u, 0.95); txt('hint', st.hint, x + w / 2, y + 12 * u, 11.5 * u); }
+    if (st.hint && CONFIG.nozzleGauge && L.portrait) { // new feel: beside the dot counter, never over it, and never at the same time as a hit message
+      if (!st.hits.length) { const gw = 104 * u, w = Math.min(W - gw - 8, (st.hint.length * 6.4 + 26) * u), x0 = hs > 0 ? gw : 8, x = x0 + (W - gw - 8 - w) / 2, y = Math.min(L.cy + L.R + 4 * u, L.P[me].y - 172 * L.P[me].s - 30 * u); panel(g3, x, y, w, 24 * u, 0.95); txt('hint', st.hint, x + w / 2, y + 12 * u, Math.min(11.5 * u, (w - 14 * u) / (st.hint.length * 0.53))); }
+    } else if (st.hint) { const w = Math.min(W - 16, (st.hint.length * 6.6 + 30) * u), x = L.land ? clamp(L.P[me].x - 40 * u * hs - w / 2, 8, W - w - 8) : clamp(Math.min(L.cx - w / 2, mc && Ld ? mc.x - 14 * u - w : 1e9), 8, W - w - 8), y = L.land ? L.P[me].y - 150 * L.P[me].s - 34 * u : Math.min(L.cy + L.R - 16 * u, L.P[me].y - 172 * L.P[me].s - 48 * u); panel(g3, x, y, w, 24 * u, 0.95); txt('hint', st.hint, x + w / 2, y + 12 * u, 11.5 * u); }
   }
 
   /* played cards get their moment: the card lands off-centre with who played it; a global one swells the border once */

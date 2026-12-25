@@ -283,6 +283,11 @@ function botInput(S, pid, B, dt) {
   if (tb.nPull > 1 && L.wiggle > 0) { B.wig += dt; const w = Math.sin(B.wig * 16) * 7 * L.wiggle; const a = seatAngle(S, pid); gx += Math.cos(a) * w; gy += Math.sin(a) * w; }
   const dd = Math.hypot(gx - B.nx, gy - B.ny), sp = L.speed * C.botSpeedMul * (dd > 45 ? 1.7 : 1) * dt;
   if (dd <= sp) { B.nx = gx; B.ny = gy; } else { B.nx += (gx - B.nx) / dd * sp; B.ny += (gy - B.ny) / dd * sp; }
+  if (C.yank && L.wiggle > 0) { // the same tug a person makes: once the ball is giving way, jerk the nozzle back toward home
+    const pr = tb.prog && tb.prog[pid] || 0;
+    if (!(B.yk > 0) && p.target === tb.id && pr >= C.yankAt + 0.2 + (1 - L.smart) * 0.4 && pr < 0.97) B.yk = 0.2;
+    if (B.yk > 0) { B.yk -= dt; const d0 = dockPos(S, pid), ax = d0.x - tb.x, ay = d0.y - tb.y, m = Math.hypot(ax, ay) || 1, v = C.yankSpeed * 1.6 * dt; B.nx += ax / m * v; B.ny += ay / m * v; inp.nz = { x: B.nx, y: B.ny }; inp.suck = true; return inp; }
+  }
   inp.nz = { x: B.nx, y: B.ny };
   inp.suck = Math.hypot(tb.x - p.noz.x, tb.y - p.noz.y) < C.suckRange * 0.7;
   return inp;

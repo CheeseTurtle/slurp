@@ -17,6 +17,7 @@ async function device(browser, name, opts = {}) {
   await page.route('**/pixi.min.js', r => r.fulfill({ path: PIXI_JS, contentType: 'application/javascript' }));
   await page.route('**/peerjs.min.js', r => (opts.noPeerLib ? r.abort() : r.fulfill({ path: PEER_JS, contentType: 'application/javascript' })));
   await page.addInitScript(cfg => { window.SLURP_CFG = cfg; }, Object.assign({}, CFG, opts.cfg || {}));
+  await page.addInitScript(f => { try { if (!localStorage.getItem('slurp.feel')) { localStorage.setItem('slurp.feel', f === 'old' ? 'old' : 'new'); localStorage.setItem('slurp.game', f === 'newfull' ? 'full' : 'simple'); } } catch (e) { } }, process.env.FEEL || 'new');   // FEEL=old | new (Simple, the default) | newfull
   await page.goto(PAGE + (opts.query || '')); await page.waitForFunction(() => typeof GAME !== 'undefined' && (document.getElementById('lobby').classList.contains('on') || document.getElementById('join').classList.contains('on') || document.getElementById('note').classList.contains('on')));
   return { name, ctx, page, errs };
 }

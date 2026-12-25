@@ -1,0 +1,33 @@
+const { chromium } = require('playwright'); const env = require('./qaenv');
+// touch zones on four screen shapes. FEEL=old node zones.js checks the old controls; the default is the new feel.
+const FEELQ = process.env.FEEL || 'new', FEEL = FEELQ === 'old' ? 'old' : 'new';   // FEEL=old | new (Simple) | newfull (Everything)
+(async () => { const b = await chromium.launch(); const errs = []; let bad = 0;
+ for (const [w,h,n,hand] of [[390,844,4,'R'],[390,844,8,'L'],[844,390,8,'R'],[360,640,3,'R']]) {
+  const ctx = await b.newContext({ viewport: { width: w, height: h }, hasTouch: true, isMobile: true, deviceScaleFactor: 1 }); const page = await env.open(ctx); page.on('pageerror', e => errs.push(e.message + (e.stack||'').slice(0,300)));
+  await page.goto(env.PAGE); await page.waitForTimeout(400); await page.tap(FEEL === 'old' ? '#feelold' : '#feelnew'); await page.waitForTimeout(100); if (FEEL === 'new') await page.tap(FEELQ === 'newfull' ? '#gfull' : '#gsimple');
+  await page.evaluate(([n,hand]) => { const R = GAME.room; for (const s of R.seats.filter(s => s.type === 'bot')) removeBot(R, s.id); for (let i = 1; i < n; i++) addBot(R, 'easy'); VIEW.state.hand = hand; }, [n,hand]);
+  await page.tap('#play'); await page.waitForTimeout(1500); await page.evaluate(h => { VIEW.state.hand = h; const s = GAME.room.session; s.brains = s.brains.map(() => null); }, hand); await page.waitForTimeout(200);
+  const cdp = await ctx.newCDPSession(page); const T = (type, pts) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts.map(([x,y,id]) => ({ x, y, id: id||0 })) });
+  const L = await page.evaluate(() => { const L = VIEW.L, me = GAME.me, P = L.P[me]; return { cx: L.cx, cy: L.cy, R: L.R, px: P.x, py: P.y, s: P.s, hs: L.hs, u: L.u, sx: L.suck.x, sy: L.suck.y, sr: L.suck.r, shx: L.shield.x, shy: L.shield.y, dock: VIEW.dockAt(me) }; });
+  const S = () => page.evaluate(() => { const p = GAME.room.session.state.players[GAME.me]; return { docked: p.noz.docked, pull: +p.pull.toFixed(2), n: VIEW.s2w ? VIEW.w2s(p.noz.x, p.noz.y) : 0, ammo: p.ammo.length, shots: GAME.room.session.state.shots.length, tubes: p.tubes.map(t => t.length).join() }; });
+  const ok = (c, m, x) => { if (!c) bad++; console.log(c ? 'ok ' : 'BAD', w + 'x' + h, hand, m, c ? '' : JSON.stringify(x)); };
+  let s; const g = [L.cx, L.cy + L.R * 0.3 + 38 * L.u];
+  await T('touchStart', [g]); await page.waitForTimeout(500); s = await S(); ok(!s.docked && s.pull === 0, 'pool press moves nozzle', s); await T('touchEnd', []); await page.waitForTimeout(500);
+  const out = [L.cx - L.R * 1.25 * L.hs, L.cy + L.R * 0.2]; await T('touchStart', [out]); await page.waitForTimeout(400); s = await S(); ok(!s.docked, 'press beside the pool moves nozzle', s); await T('touchEnd', []); await page.waitForTimeout(500);
+  for (const [nm, x, y] of [['left tube', L.px - 80 * L.s * L.hs, L.py - 90 * L.s], ...(FEEL === 'old' ? [['dock', L.dock.x, L.dock.y]] : [['tray under the dock', L.dock.x - 14 * L.s * L.hs, Math.min(h - 3, L.dock.y + 44 * L.s)]]), ['tray corner', L.px + 11*L.s*L.hs + 100 * L.s * L.hs, L.py - 125 * L.s]]) {
+   await page.evaluate(() => { const S = GAME.room.session.state, p = S.players[GAME.me]; p.cool = 0; if (!p.ammo.length) { const b = S.balls.find(b => b.state === 0 && b.kind === 'plain'); b.kind = 'knock'; b.shell = 1; b.state = 3; b.owner = p.id; p.ammo.push(b.id); } });
+   await T('touchStart', [[x,y]]); for (let k = 1; k <= 5; k++) await T('touchMove', [[x + 2*k, Math.min(h - 1, y + 9*k)]]); await page.waitForTimeout(150); s = await S(); ok(s.pull > 0 && s.docked, 'pull from ' + nm, s); const a = s.ammo; await T('touchEnd', []); await page.waitForTimeout(200); s = await S(); ok(s.shots > 0 || s.ammo < a, '  fires on release', s); await page.waitForTimeout(1800); }
+  const a0 = [L.dock.x, L.dock.y]; await T('touchStart', [a0]); for (let k = 1; k <= 8; k++) await T('touchMove', [[a0[0] + (L.cx - a0[0]) * k / 8, a0[1] + (L.cy - a0[1]) * k / 8]]); await page.waitForTimeout(400); s = await S(); ok(!s.docked && s.pull === 0 && s.shots === 0, 'dragging up out of the tray becomes the nozzle, no shot', s); await T('touchEnd', []); await page.waitForTimeout(400);
+  const t = await page.evaluate(() => { const S = GAME.room.session.state, b = S.balls.find(b => b.state === 0 && b.kind === 'plain'), q = VIEW.w2s(b.x, b.y); return [q.x === undefined ? q[0] : q.x, q.y === undefined ? q[1] : q.y]; }); const before = (await S()).tubes;
+  if (FEEL === 'old') { await T('touchStart', [[t[0], t[1] + 38 * L.u, 0]]); await page.waitForTimeout(300); await T('touchStart', [[t[0], t[1] + 38 * L.u, 0], [L.sx, L.sy, 1]]); await page.waitForTimeout(4500); s = await S(); ok(s.tubes !== before, 'two thumbs suck a ball in', s); }
+  else { // new feel: one finger on a ball is enough, there is no SUCK button, and SHIELD turns to face a shot by itself
+   ok(L.sr === 0, 'no SUCK button', L);
+   await T('touchStart', [[t[0], t[1] + 38 * L.u, 0]]); await page.waitForTimeout(3500); s = await S(); ok(s.tubes !== before, 'one finger sucks a ball in', s);
+   const want = await page.evaluate(() => { const S = GAME.room.session.state, me = GAME.me, from = (me + 1) % S.n; S.players[me].mirror = 0; S.shots.push({ id: S.shotSeq++, from, to: me, ball: -1, kind: 'knock', card: null, color: 0, toColor: -1, t: 0.1, dur: 3, refl: false, piece: true, split: 0, o1: from, o2: me, oU: 0 }); return frontAngle(S.n, me, from); });
+   await T('touchStart', [[t[0], t[1] + 38 * L.u, 0], [L.shx, L.shy, 1]]); await page.waitForTimeout(400);
+   const sh = await page.evaluate(() => { const p = GAME.room.session.state.players[GAME.me]; return { shield: p.shield, aim: p.shieldAim, docked: p.noz.docked, on: p.noz.on }; });
+   ok(sh.shield && Math.abs(sh.aim - want) < 0.02, 'SHIELD faces the incoming shot by itself', { sh, want }); ok(!sh.on, '  and the nozzle lets go while the shield is up', sh);
+   await T('touchEnd', [[L.shx, L.shy, 1]]); await page.waitForTimeout(400); const back = await page.evaluate(() => GAME.room.session.state.players[GAME.me].noz.on); ok(back, '  nozzle comes back when the shield drops', back);
+   // taking hold of the parked nozzle is the nozzle, never a shot
+   await T('touchEnd', []); await page.waitForTimeout(700); const sh0 = (await S()).shots; await T('touchStart', [[L.dock.x, L.dock.y]]); await page.waitForTimeout(300); s = await S(); ok(!s.docked && s.pull === 0, 'pressing the parked nozzle takes the nozzle', s); await T('touchEnd', []); await page.waitForTimeout(300); } await page.screenshot({ path: env.SHOTS + `/zones_${FEELQ}_${w}_${n}.png` }); if (FEEL === 'old') await T('touchEnd', []); await ctx.close(); }
+ console.log(errs.length ? errs : 'no errors', 'bad', bad); await b.close(); })();

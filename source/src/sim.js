@@ -73,8 +73,57 @@ const CONFIG = {
   peerSri: 'sha384-x0YgkOr/3UOZP2CRDxGW9e0Q+2Qjyr3uJrm4xU32Y7ZCNAo7Cc7bjhrZMi/dwczu',
   netSim: null,          // tests only: { delay: [minMs, maxMs], loss: 0..1 } applied to everything this device sends
   build: '',             // filled in at load; two devices must match to play together
+  /* ---- feel switches. Each can be flipped on its own for comparison; FEELS below sets them as a group.
+     Marked (device) = only changes how THIS device is played or drawn; the rest are rules the host's device runs. ---- */
+  feel: 'old',
+  oneFinger: false,      // (device) touching the pool sucks; no SUCK button, SHIELD takes its corner
+  shieldAuto: false,     // (device) SHIELD turns to face the nearest incoming shot by itself
+  dockGrab: false,       // (device) pressing on the parked nozzle takes the nozzle, not the plunger
+  smartAim: false,       // (device) each plunger pull starts aimed at whoever holds most of the loaded colour
+  nozzleGauge: false,    // (device) a small copy of my three tubes and ammo rides beside my nozzle
+  bigOpp: false,         // (device) with one or two opponents, draw them larger
+  quietText: false,      // (device) fewer and shorter labels: no second line under routine results, no power description on lock
+  yank: false,           // a quick tug away from a half-pulled ball pops it at once
+  yankAt: 0.45,          //   how far along the pull must be (0..1)
+  yankSpeed: 80,         //   nozzle speed away from the ball (units/s)
+  chain: false,          // pops in quick succession pull faster and ring higher
+  chainWindow: 1.7, chainMax: 5, chainBoost: 0.14,
+  cardsOn: true,         // false: no cards at all (none dealt, none earned, no fan on screen)
+  onlyKnock: false,      // true: every power ball is a plain knock (no split, heavy or colour change)
+  cardDelay: 0,          // seconds before the first card is dealt (0 = everyone starts with startCards)
+  cardEvery: 12,         //   then one more every this many seconds, up to startCards
+  powersAfter: 0,        // seconds before split / heavy / colour-change can form; until then every power is a plain knock
 };
-
+/* The lobby's choices. 'old' is exactly the game as it was. 'new' is the new feel with the Simple game (the default);
+   'newfull' is the new feel with Everything switched back on. All that they change is listed here and nowhere else. */
+const FEEL_NEW = {
+  // controls (device)
+  oneFinger: true, shieldAuto: true, dockGrab: true, smartAim: true, lockBreak: 40,
+  // rhythm: a shorter pull, a shorter ride down the hose, a run of pops rings higher (no speed bonus)
+  suckTime: 0.5, tubeDrag: [1, 1, 1.1, 1.3, 1.8], hoseTime: 0.3, chain: true, chainBoost: 0,
+  // a still, quiet screen (device)
+  zoomPool: 0, lensMag: 0.06, nozzleGauge: true, quietText: true, bigOpp: true,
+};
+const FEELS = {
+  old: {},
+  new: Object.assign({}, FEEL_NEW, {   // Simple: vacuum, colour tubes, plain knock ammo, cannon, one-button shield. Nothing else.
+    cardsOn: false, onlyKnock: true, meterPerShot: 0,
+    tubeCap: 4, suckTime: 0.55, tubeDrag: [1, 1.2, 1.7, 2.8], botPauseMul: 0.6,   // four-ball tubes; the last ball resists most: that is the match-point tug
+    armBasePerSec: 0.5, armPerPlayerPerSec: 0.1,
+  }),
+  newfull: Object.assign({}, FEEL_NEW, { botPauseMul: 0.75, armBasePerSec: 0.75, armPerPlayerPerSec: 0.15 }),   // Everything: cards, powers, mirror, five-ball tubes
+};
+const FEEL_BASE = {};
+const FEEL_DEVICE = ['oneFinger', 'shieldAuto', 'dockGrab', 'smartAim', 'nozzleGauge', 'quietText', 'bigOpp', 'zoomPool', 'lensMag'];   // how this device is played and drawn; the rest are rules
+/* setFeel(mine) in a game of my own. As a guest: setFeel(mine, hostFeel): my own controls, the host's rules. */
+function setFeel(name, rulesFrom) {
+  if (!FEELS[name]) name = 'old'; if (!FEELS[rulesFrom]) rulesFrom = name;
+  for (const f in FEELS) for (const k in FEELS[f]) if (!(k in FEEL_BASE)) FEEL_BASE[k] = CONFIG[k];   // remember the original value of every key any feel touches
+  for (const k in FEEL_BASE) CONFIG[k] = FEEL_BASE[k];
+  for (const k in FEELS[rulesFrom]) if (FEEL_DEVICE.indexOf(k) < 0) CONFIG[k] = FEELS[rulesFrom][k];
+  for (const k in FEELS[name]) if (FEEL_DEVICE.indexOf(k) >= 0) CONFIG[k] = FEELS[name][k];
+  CONFIG.feel = name; CONFIG.rules = rulesFrom; return name;
+}
 /* Ball powers: one row each — add, remove or retune freely.
    weight = relative odds when a pool ball powers up. effect = key into HIT_EFFECTS.
    shell = look (key into SHELLS / cannon skin). sound = AUDIO voice when it forms. impact = AUDIO voice when it lands.
@@ -146,11 +195,11 @@ function createGame(opts) {
   for (let i = 0; i < n; i++) {
     const o = opts.players[i], d = dockPos(S, i);
     const p = { id: i, name: o.name || ('P' + (i + 1)), ctrl: o.ctrl || 'bot', tubes: [], ammo: [], inc: [], inAmmo: 0,
-      noz: { x: d.x, y: d.y, on: false, docked: true, spd: 0 }, surge: 0, wantSuck: false, target: -1, lockT: 0, locked: false,
+      noz: { x: d.x, y: d.y, on: false, docked: true, spd: 0, vx: 0, vy: 0 }, chain: 0, chainT: 0, dealt: 0, surge: 0, wantSuck: false, target: -1, lockT: 0, locked: false,
       fullTarget: -1, puff: 0, popCool: 0, suckF: 0, pull: 0, aim: -1, cool: 0, shield: false, shieldAim: Math.PI / 2,
       meter: 0, mirror: 0, cards: [], loaded: null, credit: 0, draws: 0, superT: 0, superKind: null };
     for (let c = 0; c < C.colors; c++) { p.tubes.push([]); p.inc.push(0); }
-    for (let k = 0; k < C.startCards; k++) p.cards.push(pickWeighted(S, CARDS, c => !c.bad));
+    if (C.cardsOn && !(C.cardDelay > 0)) for (let k = 0; k < C.startCards; k++) p.cards.push(pickWeighted(S, CARDS, c => !c.bad));
     S.players.push(p);
   }
   for (let k = 0; k < 120; k++) poolPhysics(S, 1 / 60);
@@ -189,6 +238,8 @@ function applyInput(S, p, inp, dt) {
   const pull = p.shield ? 0 : clamp(+inp.pull || 0, 0, 1);
   if (inp.aim >= 0 && inp.aim < S.n && inp.aim !== p.id) p.aim = inp.aim | 0;
   p.cool = Math.max(0, p.cool - dt);
+  if (p.chainT > 0) { p.chainT -= dt; if (p.chainT <= 0) { p.chainT = 0; p.chain = 0; } }
+  if (C.cardsOn && C.cardDelay > 0 && p.dealt < C.startCards && S.t >= C.cardDelay + p.dealt * C.cardEvery) { p.dealt++; if (p.cards.length < C.maxHand) { const name = pickWeighted(S, CARDS, c => !c.bad); p.cards.push(name); ev(S, 'deal', { player: p.id, n: p.dealt }); } }
   if (p.superT > 0) { p.superT -= dt; if (p.superT <= 0) { p.superT = 0; p.superKind = null; ev(S, 'superEnd', { player: p.id }); } }
   if (inp.abort) p.pull = 0;                     // a lost touch or a pause lets the plunger down gently: no shot
   if (pull === 0 && p.pull >= C.minPull && !p.shield) fire(S, p);
@@ -210,6 +261,7 @@ function applyInput(S, p, inp, dt) {
   }
   const sp = Math.hypot(nz.x - ox, nz.y - oy) / dt;
   nz.spd += (sp - nz.spd) * Math.min(1, dt * 12);
+  const kv = Math.min(1, dt * 30); nz.vx += ((nz.x - ox) / dt - nz.vx) * kv; nz.vy += ((nz.y - oy) / dt - nz.vy) * kv;   // quick-following velocity, for the yank
   const sg = on ? clamp(nz.spd / C.surgeRef, 0, 1) * C.surgeMax : 0;
   p.surge += (sg - p.surge) * Math.min(1, dt * (sg > p.surge ? 14 : 4));
   p.wantSuck = !!inp.suck && on;
@@ -261,10 +313,15 @@ function suction(S, dt) {
     const p = pulls[i], b = pulls[i + 1], F = pulls[i + 2], d = pulls[i + 3];
     if (!b.prog) b.prog = {};
     const drag = isAmmo(b) ? 1 : C.tubeDrag[Math.min(C.tubeDrag.length - 1, p.tubes[b.color].length + p.inc[b.color])] || 1;
-    const rate = (F - C.contest * (F >= b._m1 ? b._m2 : b._m1)) / (C.suckTime * drag);   // only your strongest rival holds you back, so a crowd can never deadlock
+    const boost = C.chain && p.chain > 1 ? 1 + C.chainBoost * (Math.min(p.chain, C.chainMax) - 1) : 1;
+    const rate = (F - C.contest * (F >= b._m1 ? b._m2 : b._m1)) * boost / (C.suckTime * drag);   // only your strongest rival holds you back, so a crowd can never deadlock
     const pr = b.prog[p.id] = clamp((b.prog[p.id] || 0) + rate * dt, 0, 1);
     if (d > 0.01) { const a = C.tugAccel * F * pr * pr / d; b.fx += (p.noz.x - b.x) * a; b.fy += (p.noz.y - b.y) * a; }
     if (pr >= 1) (popB || (popB = [])).push(b);
+    else if (C.yank && pr >= C.yankAt && d > 0.01 && !b._yank) { // a sharp tug away from a ball that is already giving way snaps it off
+      const away = -((b.x - p.noz.x) * p.noz.vx + (b.y - p.noz.y) * p.noz.vy) / d;
+      if (away >= C.yankSpeed) { let top = true; for (const k in b.prog) if (+k !== p.id && b.prog[k] > pr) top = false; if (top) { b._yank = p.id + 1; (popB || (popB = [])).push(b); } }
+    }
   }
   for (const b of S.balls) {
     if (b.state !== POOL) continue;
@@ -277,10 +334,11 @@ function suction(S, dt) {
     }
     if (!any) b.prog = null;
   }
-  if (popB) for (const b of popB) { if (b.state === POOL) pop(S, S.players[b.puller], b); }
+  if (popB) for (const b of popB) { if (b.state === POOL) pop(S, S.players[b._yank ? b._yank - 1 : b.puller], b, !!b._yank); b._yank = 0; }
 }
-function pop(S, p, b) {
+function pop(S, p, b, snap) {
   const contested = b.nPull > 1;
+  p.chain = p.chainT > 0 ? p.chain + 1 : 1; p.chainT = CONFIG.chainWindow;
   b.state = HOSE; b.owner = p.id; b.t = 0; b.px = b.x; b.py = b.y; b.prog = null; b.air = false; b.src = -1; b.strain = 0; b.nPull = 0;
   if (isAmmo(b)) p.inAmmo++; else p.inc[b.color]++;
   if (b.kind === 'knock' && p.superT > 0 && p.superKind) arm(S, b, p.superKind, p.id);   // Supercharge: the shell forms on its way down the hose
@@ -288,7 +346,7 @@ function pop(S, p, b) {
     q.target = -1; q.lockT = 0; q.locked = false; q.popCool = q === p ? 0.14 : 0.3;
     if (q !== p) ev(S, 'lost', { player: q.id, ball: b.id });
   }
-  ev(S, 'pop', { player: p.id, ball: b.id, color: b.color, kind: b.kind, contested });
+  ev(S, 'pop', { player: p.id, ball: b.id, color: b.color, kind: b.kind, contested, snap: !!snap, chain: CONFIG.chain ? Math.min(p.chain, 9) : 0 });
 }
 
 function poolPhysics(S, dt) {
@@ -387,6 +445,7 @@ function threaten(S, T) { // being shot at fills the mirror meter
   if (T.meter >= 1) { T.meter = 0; T.mirror = CONFIG.mirrorTime; ev(S, 'mirrorReady', { player: T.id }); }
 }
 function credit(S, p) {
+  if (!CONFIG.cardsOn) return;
   if (++p.credit >= CONFIG.cardEarn) { p.credit = 0; if (p.draws < CONFIG.maxDraws) { p.draws++; ev(S, 'drawReady', { player: p.id }); } }
 }
 function stepShots(S, dt) {
@@ -587,16 +646,17 @@ function arming(S, dt) {
     if (b.state !== POOL) continue;
     b.sit += dt;
     if (b.kind !== 'plain' && !b.prog && (b.life -= dt) <= 0) { b.kind = 'plain'; b.shell = 0; b.to = -1; b.sit = 0; ev(S, 'disarm', { ball: b.id }); }
-    if (b.armIn > 0) { b.armIn -= dt; if (b.armIn <= 0) { if (b.kind === 'plain') arm(S, b, b.armKind || pickWeighted(S, POWERS)); b.armIn = 0; } }
+    if (b.armIn > 0) { b.armIn -= dt; if (b.armIn <= 0) { if (b.kind === 'plain') arm(S, b, b.armKind || armPick(S)); b.armIn = 0; } }
   }
   S.armAcc += dt * (C.armBasePerSec + C.armPerPlayerPerSec * S.n);
   while (S.armAcc >= 1) {
     S.armAcc -= 1;
     if (!poolAmmoRoom(S)) continue;
     const c = []; for (const b of S.balls) if (b.state === POOL && b.kind === 'plain' && b.armIn <= 0 && b.sit > C.armMinSit && !b.prog) c.push(b);
-    if (c.length) arm(S, c[(rnd(S) * c.length) | 0], pickWeighted(S, POWERS));
+    if (c.length) arm(S, c[(rnd(S) * c.length) | 0], armPick(S));
   }
 }
+function armPick(S) { return CONFIG.onlyKnock || CONFIG.powersAfter > 0 && S.t < CONFIG.powersAfter ? 'knock' : pickWeighted(S, POWERS); }   // a calm opening: only plain knocks at first
 function quake(S) { // nothing has happened for a while: everyone drops a ball and it comes back charged
   let any = false;
   for (const p of S.players) { const c = fullestTube(S, p); if (c >= 0) { const b = spill(S, p, c); b.armIn = 0.6 + rnd(S); any = true; } }
