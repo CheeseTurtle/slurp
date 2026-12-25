@@ -131,6 +131,8 @@ input.sname { width:92%; text-align:center; color:var(--ink); text-shadow:none; 
 .chip.sel { background:var(--ink); color:#fff8ea; box-shadow:0 1px 0 rgba(44,38,55,.85), inset 0 2px 4px rgba(0,0,0,.35); transform:translateY(1px); }
 .rowb.feel { margin-top:10px; align-items:center; } .feelnote { margin:4px 0 2px; font-size:11.5px; }
 
+.rstars { color:#e0a019; font-size:17px; line-height:1.1; letter-spacing:1px; margin-top:4px; }
+
 </style>
 </head>
 <body>
@@ -161,7 +163,7 @@ input.sname { width:92%; text-align:center; color:var(--ink); text-shadow:none; 
     <p id="gstatus" class="gstatus only-guest" role="status"></p>
     <div class="rowb not-guest"><button id="addbot" class="btn small">+ Add a bot</button><span id="count" class="dim"></span></div>
     <div class="rowb feel"><span class="dim">Try:</span><button id="feelnew" class="chip">new feel</button><button id="feelold" class="chip">old feel</button></div>
-    <div id="gamerow" class="rowb feel"><span class="dim">Game:</span><button id="gsimple" class="chip">Simple</button><button id="gfull" class="chip">Everything</button></div>
+    <div id="gamerow" class="rowb feel"><span class="dim">Game:</span><button id="gquick" class="chip">Quick</button><button id="gsimple" class="chip">Simple</button><button id="gfull" class="chip">Everything</button></div>
     <p id="feelnote" class="dim feelnote"></p>
     <div class="rowb not-guest"><button id="play" class="btn big">Play alone</button><button id="watch" class="btn only-solo">Watch bots play</button><button id="stophost" class="btn only-host">Stop hosting</button></div>
     <div class="rowb only-guest"><button id="gseat" class="btn"></button><button id="gleave" class="btn">Leave game</button></div>
@@ -313,6 +315,8 @@ const CONFIG = {
   onlyKnock: false,      // true: every power ball is a plain knock (no split, heavy or colour change)
   cardDelay: 0,          // seconds before the first card is dealt (0 = everyone starts with startCards)
   cardEvery: 12,         //   then one more every this many seconds, up to startCards
+  tubesToWin: 1,         // fill this many tubes to win; each full one empties into the pool and scores a star
+  lateFrom: 0, lateOver: 30,   // seconds into a round when the last ball's extra grip and fresh ammo start to fade, and how long the fade takes (0 = never)
   powersAfter: 0,        // seconds before split / heavy / colour-change can form; until then every power is a plain knock
 };
 /* The lobby's choices. 'old' is exactly the game as it was. 'new' is the new feel with the Simple game (the default);
@@ -329,11 +333,14 @@ const FEELS = {
   old: {},
   new: Object.assign({}, FEEL_NEW, {   // Simple: vacuum, colour tubes, plain knock ammo, cannon, one-button shield. Nothing else.
     cardsOn: false, onlyKnock: true, meterPerShot: 0,
-    tubeCap: 4, suckTime: 0.55, tubeDrag: [1, 1.2, 1.7, 2.8], botPauseMul: 0.6,   // four-ball tubes; the last ball resists most: that is the match-point tug
+    tubeCap: 4, suckTime: 0.55, botPauseMul: 0.6,
+    minPerColor: 11, ballsPerColorPerPlayer: 3,   // enough balls that the pool never runs dry while everyone holds some
+    tubesToWin: 3, tubeDrag: [1, 1.1, 1.3, 1.8], lateFrom: 60, lateOver: 30,   // each full tube is a star and empties; three stars win. The last ball only resists a little, and less as a round gets long
     armBasePerSec: 0.5, armPerPlayerPerSec: 0.1,
   }),
   newfull: Object.assign({}, FEEL_NEW, { botPauseMul: 0.75, armBasePerSec: 0.75, armPerPlayerPerSec: 0.15 }),   // Everything: cards, powers, mirror, five-ball tubes
 };
+FEELS.new1 = Object.assign({}, FEELS.new, { tubesToWin: 1, tubeDrag: [1, 1.2, 1.7, 2.8], lateFrom: 40, lateOver: 25 });   // Quick: the same simple game, first full tube wins
 const FEEL_BASE = {};
 const FEEL_DEVICE = ['oneFinger', 'shieldAuto', 'dockGrab', 'smartAim', 'nozzleGauge', 'quietText', 'bigOpp', 'zoomPool', 'lensMag'];   // how this device is played and drawn; the rest are rules
 /* setFeel(mine) in a game of my own. As a guest: setFeel(mine, hostFeel): my own controls, the host's rules. */
@@ -418,7 +425,7 @@ function createGame(opts) {
     const p = { id: i, name: o.name || ('P' + (i + 1)), ctrl: o.ctrl || 'bot', tubes: [], ammo: [], inc: [], inAmmo: 0,
       noz: { x: d.x, y: d.y, on: false, docked: true, spd: 0, vx: 0, vy: 0 }, chain: 0, chainT: 0, dealt: 0, surge: 0, wantSuck: false, target: -1, lockT: 0, locked: false,
       fullTarget: -1, puff: 0, popCool: 0, suckF: 0, pull: 0, aim: -1, cool: 0, shield: false, shieldAim: Math.PI / 2,
-      meter: 0, mirror: 0, cards: [], loaded: null, credit: 0, draws: 0, superT: 0, superKind: null };
+      meter: 0, mirror: 0, cards: [], loaded: null, credit: 0, draws: 0, superT: 0, superKind: null, stars: 0 };
     for (let c = 0; c < C.colors; c++) { p.tubes.push([]); p.inc.push(0); }
     if (C.cardsOn && !(C.cardDelay > 0)) for (let k = 0; k < C.startCards; k++) p.cards.push(pickWeighted(S, CARDS, c => !c.bad));
     S.players.push(p);
@@ -494,6 +501,7 @@ function moveToward(o, tx, ty, maxd) {
 }
 
 /* ---- vacuum tug of war ---- */
+function late(S) { const C = CONFIG; return C.lateFrom ? clamp(1 - (S.t - C.lateFrom) / C.lateOver, 0, 1) : 1; }   // 1 early in a round, easing to 0
 function suction(S, dt) {
   const C = CONFIG, pulls = [];
   for (const b of S.balls) if (b.state === POOL) { b.nPull = 0; b.mask = 0; b.fx = 0; b.fy = 0; b._m1 = 0; b._m2 = 0; }
@@ -533,7 +541,8 @@ function suction(S, dt) {
   for (let i = 0; i < pulls.length; i += 4) {
     const p = pulls[i], b = pulls[i + 1], F = pulls[i + 2], d = pulls[i + 3];
     if (!b.prog) b.prog = {};
-    const drag = isAmmo(b) ? 1 : C.tubeDrag[Math.min(C.tubeDrag.length - 1, p.tubes[b.color].length + p.inc[b.color])] || 1;
+    let drag = isAmmo(b) ? 1 : C.tubeDrag[Math.min(C.tubeDrag.length - 1, p.tubes[b.color].length + p.inc[b.color])] || 1;
+    if (C.lateFrom && drag > 1) drag = 1 + (drag - 1) * late(S);   // a long round loosens its grip on the last ball, so it can't become a siege
     const boost = C.chain && p.chain > 1 ? 1 + C.chainBoost * (Math.min(p.chain, C.chainMax) - 1) : 1;
     const rate = (F - C.contest * (F >= b._m1 ? b._m2 : b._m1)) * boost / (C.suckTime * drag);   // only your strongest rival holds you back, so a crowd can never deadlock
     const pr = b.prog[p.id] = clamp((b.prog[p.id] || 0) + rate * dt, 0, 1);
@@ -625,7 +634,14 @@ function deposit(S, p, b) {
   ev(S, 'deposit', { player: p.id, color: b.color, ammo: isAmmo(b), kind: b.kind, count });
   if (!isAmmo(b) && count >= CONFIG.tubeCap) win(S, p);
 }
-function win(S, p) { if (S.phase !== 'play') return; S.phase = 'over'; S.winner = p.id; ev(S, 'win', { player: p.id }); }
+/* a tube is full. With tubesToWin > 1 it is a point: the tube empties back into the pool and play goes on */
+function win(S, p) {
+  if (S.phase !== 'play') return;
+  if (++p.stars < CONFIG.tubesToWin) {
+    for (let c = 0; c < CONFIG.colors; c++) if (p.tubes[c].length >= CONFIG.tubeCap) { ev(S, 'cash', { player: p.id, color: c, count: p.stars }); while (p.tubes[c].length) spill(S, p, c); }
+    S.lastAct = S.t; return;
+  }
+  S.phase = 'over'; S.winner = p.id; ev(S, 'win', { player: p.id }); }
 /* send a ball flying back to the pool. start point = between players src and src2 (srcU 0..1) */
 function toPool(S, b, src, src2, srcU) {
   b.state = RET; b.t = 0; b.owner = -1; b.src = src; b.src2 = src2 === undefined ? src : src2; b.srcU = srcU || 0; b.prog = null;
@@ -1744,6 +1760,7 @@ const AUDIO = (() => {
         case 'supercharge': play('superOn', mine || e.global ? 0.9 : 0.3, e.global ? 0 : p, 0, { mine: mine || !!e.global }); break;
         case 'superEnd': if (mine) play('superOff', 0.8); break;
         case 'quake': play('quake', 0.8, 0); break;
+        case 'cash': play('mirrorReady', mine ? 1 : 0.35, p); if (mine) play('hitBackfire', 0.5, 0, 4); break;
         case 'win': play(mine || me < 0 ? 'win' : 'lose', 1, 0); break;   // watchers hear the fanfare
       }
     } catch (x) { }
@@ -2622,7 +2639,7 @@ const VIEW = (() => {
     const p = L.P[i]; return p.me ? { x: p.x + 30 * p.s * L.hs, y: p.y - (75 - 22 * k) * p.s, r: 10 * p.s } : { x: p.x + 47 * p.s, y: p.y - (84 - 11 * k) * p.s, r: 4.6 * p.s };
   }
   function cannonAt(i) { const p = L.P[i]; return p.me ? { x: p.x + 30 * p.s * L.hs, y: p.y - 112 * p.s, s: p.s } : { x: p.x + 20 * p.s, y: p.y - 70 * p.s, s: p.s * 0.62 }; }
-  function dockAt(i) { const p = L.P[i]; return p.me ? { x: p.x + 92 * p.s * L.hs, y: p.y - 30 * p.s } : { x: p.x + (clamp(p.dx * 140, -64, 64) + (Math.abs(p.dy) > 0.7 ? 26 : 0)) * p.s, y: p.y + clamp(p.dy * 240, -118, 112) * p.s }; }
+  function dockAt(i) { const p = L.P[i]; return p.me ? { x: p.x + 92 * p.s * L.hs, y: p.y - 30 * p.s } : { x: p.x + (clamp(p.dx * 140, -64, 64) + (Math.abs(p.dy) > 0.7 ? 26 : 0)) * p.s, y: p.y + clamp(p.dy * 240, -118, 112 + (CONFIG.tubesToWin > 1 ? 26 : 0)) * p.s }; }
   function bodyAt(i) { const p = L.P[i]; return p.me ? L.body : { x: p.x, y: p.y }; }
   /* shield angles: phi (sim, 0..PI) <-> psi (screen direction from my body to where that opponent sits) */
   function psiOf(phi) { return phi; }   // my front arc is drawn 1:1, so 30% of the arc looks like 30%
@@ -2743,6 +2760,10 @@ const VIEW = (() => {
           break; }
         case 'abduct': { st.fx.abduct = e; const a = tubeBottom(e.target, e.color), b = e.steal ? cannonAt(e.to) : { x: L.cx, y: L.cy }; st.vp[e.target].kick[e.color] = { t: 0, amp: CONFIG.tubeKickFourth }; st.parts.push({ x: a.x, y: a.y - 50 * L.P[e.target].s, x2: b.x, y2: b.y, t: 0, life: e.steal ? 0.4 : 0.62, claw: true, scoop: !e.steal, col: 0x9a7be0, size: 0 }); break; }
         case 'recolor': { st.vp[e.target].wash = { t: 0, c: e.color }; if (e.count > 0) st.vp[e.target].kick[e.color] = { t: 0, amp: CONFIG.tubeKick }; const b = slot(e.target, e.color, Math.max(0, e.count - 1)); ring(b.x, b.y, BALL_COLS[e.color].hex, 24 * L.P[e.target].s, 0.35); break; }
+        case 'cash': { // a full tube: it scores a star, then pours back into the pool
+          const vq = st.vp[e.player]; vq.starT = 0; jolt(e.player, 8, 0, 1, 4); sfx('mirrorReady', e.player === me ? 1 : 0.35, L.P[e.player].x);
+          if (e.player === me) { sfx('hitBackfire', 0.5); hitText('Tube filled! Star ' + e.count, e.count === CONFIG.tubesToWin - 1 ? 'one more wins it' : (CONFIG.tubesToWin - e.count) + ' more to win'); buzz([25, 30, 50]); }
+          break; }
         case 'quake': sfx('quake', 0.8); for (let i = 0; i < V.n; i++) jolt(i, 6, 0, 1, 4); float(L.cx, L.cy - L.R - 12, 'Tremor!', INKN, 15); break;
         case 'win': { let wc = 0; V.players[e.player].tubes.forEach((t, c) => { if (t.length >= CONFIG.tubeCap) wc = c; }); st.win = { who: e.player, t: 0, color: wc }; st.vp[e.player].kick[wc] = { t: 0, amp: CONFIG.tubeKickFourth }; if (e.player === me) buzz([20, 40, 20, 40, 60]); break; }
         case 'drawReady': if (e.player === me) sfx('tick', 0.8); break;
@@ -2839,7 +2860,16 @@ const VIEW = (() => {
     }
     return { x, y, a };
   }
-  function nearWin(p) { for (const t of p.tubes) if (t.length === CONFIG.tubeCap - 1) return true; return false; }
+  /* tube stars: filled for each full tube; the newest one pops in */
+  function stars(g, i, cx, cy, r, gap) {
+    const p = V.players[i], vp = st.vp[i], N = CONFIG.tubesToWin, on = p.stars || 0;
+    for (let k = 0; k < N; k++) {
+      const nw = k === on - 1 && vp.starT < 0.6, f = nw && !st.reduced ? 1 + 1.4 * Math.exp(-7 * vp.starT) : 1, R = r * f, x = cx + (k - (N - 1) / 2) * gap, q = [];
+      for (let j = 0; j < 10; j++) { const a = -Math.PI / 2 + j * Math.PI / 5, rr = j % 2 ? R * 0.5 : R; q.push(x + Math.cos(a) * rr, cy + Math.sin(a) * rr); }
+      g.lineStyle({ width: Math.max(1.2, r * 0.22), color: INKN, alpha: k < on ? 1 : 0.35, join: PIXI.LINE_JOIN.ROUND }); g.beginFill(k < on ? 0xf7c535 : 0xfffaf0, k < on ? 1 : 0.55); g.drawPolygon(q); g.endFill(); g.lineStyle(0);
+    }
+  }
+  function nearWin(p) { if (p.stars < CONFIG.tubesToWin - 1) return false; for (const t of p.tubes) if (t.length === CONFIG.tubeCap - 1) return true; return false; }
   function drawUnit(i) { // an opponent (or anyone, for spectators)
     const P = L.P[i], p = V.players[i], s = P.s, vp = st.vp[i], aimed = ui && ui.pulling && ui.aim === i;
     caddy(P.x + 2 * s, P.y + 16 * s, 116 * s, 160 * s, s, mixInt(0xffffff, hexInt(PLAYER_HUES[i % PLAYER_HUES.length]), aimed ? 0.75 : 0.45));
@@ -2889,7 +2919,7 @@ const VIEW = (() => {
       if (vp.akick) vp.akick.t += dt; if (vp.jolt) { vp.jolt.t += dt; if (vp.jolt.t > CONFIG.joltTime * 2.5) vp.jolt = null; }
       if (vp.wash) { vp.wash.t += dt; if (vp.wash.t > 0.5) vp.wash = null; }
       if (vp.tip) { vp.tip.t += dt; if (vp.tip.t > TIP_T) vp.tip = null; }
-      { const nw = nearWin(p); if (nw && !vp.wasNear && V.phase === 'play' && st.minis.length < 4 && !st.minis.some(m => m.who === i)) st.minis.push({ who: i, t: 0, text: '1 to go!' }); vp.wasNear = nw; }   // said once, when it happens; no standing marker
+      { const nw = nearWin(p); if ((vp.starT = (vp.starT === undefined ? 9 : vp.starT + dt), nw) && !vp.wasNear && V.phase === 'play' && st.minis.length < 4 && !st.minis.some(m => m.who === i)) st.minis.push({ who: i, t: 0, text: '1 to go!' }); vp.wasNear = nw; }   // said once, when it happens; no standing marker
       if (vp.gap) { vp.gap.t += dt; if (vp.gap.t > 0.7) vp.gap = null; }
       vp.recoil = Math.max(0, vp.recoil - dt * 5); vp.flinch = Math.max(0, vp.flinch - dt * 3.5); vp.gulp = Math.max(0, vp.gulp - dt * 6); vp.soot = Math.max(0, vp.soot - dt);
       const nv = nozzleView(i), dk = dockAt(i); let dx = nv.x - dk.x, dy = nv.y - dk.y; const m = Math.hypot(dx, dy);
@@ -2966,15 +2996,16 @@ const VIEW = (() => {
       if (q && b.state === POOL) { const k = clamp(pr / CONFIG.yankAt, 0, 1), ripe = pr >= CONFIG.yankAt, rr = q.r * (1.95 - 0.6 * k) + (ripe ? Math.sin(st.time * 26) * 1.2 * L.u : 0);
         g2.lineStyle({ width: (ripe ? 3 : 1.6) * L.u, color: ripe ? 0xffffff : BALL_COLS[b.color].hex, alpha: ripe ? 1 : 0.35 + 0.4 * k, cap: PIXI.LINE_CAP.ROUND }); g2.moveTo(q.x + rr, q.y); g2.arc(q.x, q.y, rr, 0, TAU * (ripe ? 1 : k)); g2.lineStyle(0); }
     }
+    if (CONFIG.tubesToWin > 1) for (let i = 0; i < V.n; i++) { const P = L.P[i], g = lay.g3; if (i !== me) stars(g, i, P.x + 2 * P.s, P.y + 108 * P.s, Math.max(5.5, 10 * P.s), Math.max(13, 26 * P.s)); else if (!L.portrait) stars(g, i, P.x + (L.hs > 0 ? 89 : -67) * P.s, P.y - 122 * P.s, 7.5 * P.s, 20 * P.s); }
     if (me >= 0 && CONFIG.nozzleGauge && V.phase === 'play' && L.portrait) { // my tubes again as rows of big dots, on the side my playing hand never covers. A phone on its side already has the rack beside the pool.
-      const p = V.players[me], u = L.u, cap = CONFIG.tubeCap, g = lay.g3, r = 8 * u, stp = 19 * u, pad = 7 * u, w = cap * stp + pad * 2 - (stp - 2 * r), h = CONFIG.colors * stp + pad * 2 - (stp - 2 * r);
+      const p = V.players[me], u = L.u, cap = CONFIG.tubeCap, g = lay.g3, r = 8 * u, stp = 19 * u, pad = 7 * u, w = cap * stp + pad * 2 - (stp - 2 * r), sh = CONFIG.tubesToWin > 1 ? 21 * u : 0, h = CONFIG.colors * stp + pad * 2 - (stp - 2 * r) + sh;
       const x0 = L.hs > 0 ? L.ins.l + 8 * u : L.W - L.ins.r - 8 * u - w, y0 = Math.min(L.cy + L.R * 0.92, L.shield.y - L.shield.r - 10 * u - h);   // in the corner under the pool's rim, a glance away from the balls
-      panel(g, x0, y0, w, h, 1);
-      for (let c = 0; c < CONFIG.colors; c++) { const n = Math.min(cap, p.tubes[c].length), y = y0 + pad + r + c * stp;
+      panel(g, x0, y0, w, h, 1); if (sh) stars(g, me, x0 + w / 2, y0 + 15 * u, 8.5 * u, 22 * u);
+      for (let c = 0; c < CONFIG.colors; c++) { const n = Math.min(cap, p.tubes[c].length), y = y0 + sh + pad + r + c * stp;
         if (n === cap - 1) { g.beginFill(BALL_COLS[c].hex, 0.22); g.drawRoundedRect(x0 + 2 * u, y - r - 1.5 * u, w - 4 * u, 2 * r + 3 * u, r); g.endFill(); }   // one to go: the whole row lights
         for (let k = 0; k < cap; k++) { const x = x0 + pad + r + k * stp;
           if (k < n) { g.beginFill(INKN, 1); g.drawCircle(x, y, r); g.endFill(); g.beginFill(BALL_COLS[c].hex, 1); g.drawCircle(x, y, r - 1.6 * u); g.endFill(); }
-          else { g.beginFill(INKN, 0.13); g.drawCircle(x, y, r * 0.62); g.endFill(); } } }
+          else { g.beginFill(k ? INKN : BALL_COLS[c].hex, k ? 0.13 : 0.5); g.drawCircle(x, y, r * 0.62); g.endFill(); } } }   // the first empty dot is tinted, so an empty row still says which colour it is
     }
     if (me >= 0 && ui && ui.nozzle && st.vp[me].out > 0.6) { // the ball my nozzle would take: a thin ring, grey when that tube is full
       const p = V.players[me]; let cb = p.target >= 0 ? V.balls[p.target] : null;
@@ -3064,7 +3095,7 @@ const VIEW = (() => {
       g3.beginFill(INKN, 0.22 * ease); g3.drawRoundedRect(px + 2 * u, py + 5 * u, pw, ph, 18 * u); g3.endFill();
       g3.lineStyle({ width: 2.5 * u, color: INKN, alpha: ease }); g3.beginFill(0xfffaf0, ease); g3.drawRoundedRect(px, py, pw, ph, 18 * u); g3.endFill(); g3.lineStyle(0);
       txt('wint', isMe ? 'You win!' : nameOf(wn.who) + ' wins!', pc, py + 25 * u, 22 * u * (1 + (1 - ease) * 0.3), { alpha: ease });
-      for (let k = 0; k < CONFIG.tubeCap; k++) { const bt = clamp((wn.t - 0.18 - k * 0.09) / 0.16, 0, 1); if (bt <= 0) continue; const pop = 1 + Math.sin(bt * Math.PI) * 0.35; ballAt(lay.top, wn.color, 'plain', -1, pc + (k - 2) * 30 * u, py + 61 * u - Math.sin(bt * Math.PI) * 8 * u, 12 * u * pop); }
+      for (let k = 0; k < CONFIG.tubeCap; k++) { const bt = clamp((wn.t - 0.18 - k * 0.09) / 0.16, 0, 1); if (bt <= 0) continue; const pop = 1 + Math.sin(bt * Math.PI) * 0.35; ballAt(lay.top, wn.color, 'plain', -1, pc + (k - (CONFIG.tubeCap - 1) / 2) * 30 * u, py + 61 * u - Math.sin(bt * Math.PI) * 8 * u, 12 * u * pop); }
     }
     endFrame();
   }
@@ -3166,6 +3197,8 @@ const VIEW = (() => {
     }
     if (st.hint && CONFIG.nozzleGauge && L.portrait) { // new feel: beside the dot counter, never over it, and never at the same time as a hit message
       if (!st.hits.length) { const gw = 104 * u, w = Math.min(W - gw - 8, (st.hint.length * 6.4 + 26) * u), x0 = hs > 0 ? gw : 8, x = x0 + (W - gw - 8 - w) / 2, y = Math.min(L.cy + L.R + 4 * u, L.P[me].y - 172 * L.P[me].s - 30 * u); panel(g3, x, y, w, 24 * u, 0.95); txt('hint', st.hint, x + w / 2, y + 12 * u, Math.min(11.5 * u, (w - 14 * u) / (st.hint.length * 0.53))); }
+    } else if (st.hint && !L.land && !L.portrait && W / 2 - 160 * L.P[me].s > 230 * u) { // a wide screen has empty table beside my tray: say it there, not over the balls
+      const q = Math.min(u, (W / 2 - 160 * L.P[me].s) / (st.hint.length * 6.6 + 30)), w = (st.hint.length * 6.6 + 30) * q, x = clamp(hs > 0 ? L.P[me].x + 140 * L.P[me].s : L.P[me].x - 140 * L.P[me].s - w, 8, W - w - 8), y = L.P[me].y - 70 * L.P[me].s; panel(g3, x, y, w, 24 * q, 0.95); txt('hint', st.hint, x + w / 2, y + 12 * q, 11.5 * q);
     } else if (st.hint) { const w = Math.min(W - 16, (st.hint.length * 6.6 + 30) * u), x = L.land ? clamp(L.P[me].x - 40 * u * hs - w / 2, 8, W - w - 8) : clamp(Math.min(L.cx - w / 2, mc && Ld ? mc.x - 14 * u - w : 1e9), 8, W - w - 8), y = L.land ? L.P[me].y - 150 * L.P[me].s - 34 * u : Math.min(L.cy + L.R - 16 * u, L.P[me].y - 172 * L.P[me].s - 48 * u); panel(g3, x, y, w, 24 * u, 0.95); txt('hint', st.hint, x + w / 2, y + 12 * u, 11.5 * u); }
   }
 
@@ -3238,7 +3271,7 @@ const VIEW = (() => {
      fast, may be lost (binary): snapshots host -> guest, inputs guest -> host
    Everything that arrives is checked before it is used; nothing received is ever run or put in the page as markup.
    ============================================================ */
-const BUILD = '7bb22139de';   // build.js stamps a hash of the source here; two devices must match
+const BUILD = '9428ea2b86';   // build.js stamps a hash of the source here; two devices must match
 CONFIG.build = BUILD;
 const NET_KINDS = ['plain'].concat(Object.keys(POWERS)), NET_CARDS = Object.keys(CARDS);
 const NAME_JUNK = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb]/g;
@@ -3263,7 +3296,7 @@ function encodeSnap(V, m) {
     w8((p.noz.on ? 1 : 0) | (p.noz.docked ? 2 : 0) | (p.wantSuck ? 4 : 0) | (p.locked ? 8 : 0) | (p.shield ? 16 : 0));
     w8(p.target < 0 ? 255 : p.target); w8(p.fullTarget < 0 ? 255 : p.fullTarget);
     w8(q8(p.puff, 2)); w8(q8(p.suckF, 4)); w8(q8(p.pull, 1)); w8(p.aim < 0 ? 255 : p.aim); w8(q8(p.shieldAim, Math.PI));
-    w8(q8(p.meter, 1)); w8(q8(p.mirror, 10)); w8(q8(p.superT, 51)); w8(p.superKind ? NET_KINDS.indexOf(p.superKind) + 1 : 0); w8(q8(p.cool, 2.55));
+    w8(q8(p.meter, 1)); w8(q8(p.mirror, 10)); w8(q8(p.superT, 51)); w8(p.superKind ? NET_KINDS.indexOf(p.superKind) + 1 : 0); w8(q8(p.cool, 2.55)); w8(p.stars);
     w8(p.credit); w8(p.draws); w8(p.cardCount); w8(p.loaded ? NET_CARDS.indexOf(p.loaded) + 1 : 0);
     for (let c = 0; c < C.colors; c++) w8(p.tubes[c].length | (p.inc[c] << 4));
     w8(p.inAmmo | (p.ammo.length << 4)); for (const id of p.ammo) w8(id);
@@ -3306,7 +3339,7 @@ function decodeSnap(buf) {
       const p = { id: i, name: '', ctrl: 'human', noz: { x: ri16(), y: ri16(), on: false, docked: false, spd: 0 }, cards: [] }, f = r8();
       p.noz.on = !!(f & 1); p.noz.docked = !!(f & 2); p.wantSuck = !!(f & 4); p.locked = !!(f & 8); p.shield = !!(f & 16);
       p.target = idx(r8()); p.fullTarget = idx(r8()); p.puff = r8() / 255 * 2; p.suckF = r8() / 255 * 4; p.pull = r8() / 255; p.aim = idx(r8()); p.shieldAim = r8() / 255 * Math.PI;
-      p.meter = r8() / 255; p.mirror = r8() / 255 * 10; p.superT = r8() / 255 * 51; const sk = r8(); p.superKind = sk ? NET_KINDS[sk - 1] : null; p.cool = r8() / 255 * 2.55;
+      p.meter = r8() / 255; p.mirror = r8() / 255 * 10; p.superT = r8() / 255 * 51; const sk = r8(); p.superKind = sk ? NET_KINDS[sk - 1] : null; p.cool = r8() / 255 * 2.55; p.stars = r8(); if (p.stars > C.tubesToWin) return null;
       p.credit = r8(); p.draws = r8(); p.cardCount = r8(); const ld = r8(); p.loaded = ld ? NET_CARDS[ld - 1] : null;
       if (p.aim >= n || (sk && (!p.superKind || sk === 1)) || (ld && !p.loaded) || p.cardCount > C.maxHand + 1) return null;
       p.tubes = []; p.inc = [];
@@ -3377,7 +3410,7 @@ const EV_SPEC = {
   draw: { player: 'P', card: 'D', bad: 'b', global: 'b' }, card: { player: 'P', card: 'E', global: 'b' }, surge: { player: 'P', color: 'C' },
   shuffle: { player: 'P', global: 'b', n: 'n' }, supercharge: { player: 'P', global: 'b', kind: 'Q' }, wipeout: { player: 'P', global: 'b' },
   backfire: { target: 'P', color: 'C', n: 'n' }, abduct: { target: 'P', to: 'P', color: 'C', n: 'n', steal: 'b' }, recolor: { target: 'P', from: 'C', color: 'C', count: 'i' },
-  quake: {}, win: { player: 'P' },
+  quake: {}, win: { player: 'P' }, cash: { player: 'P', color: 'C', count: 'n' },
 };
 function cleanEvent(e, n, nb) {
   if (!e || typeof e !== 'object' || typeof e.type !== 'string' || !Object.prototype.hasOwnProperty.call(EV_SPEC, e.type)) return null;
@@ -3641,7 +3674,7 @@ function netGuest(on) {   // on: { welcome, no, room, start, results, hold, end,
         const res = { winner: isInt(m.winner, -1, n - 1) ? m.winner : -1, time: typeof m.time === 'number' && m.time >= 0 && m.time < 1e6 ? m.time : 0, players: [], stats: [], seatIds: [] };
         for (let i = 0; i < n; i++) { const p = m.players[i] || {}, st = (Array.isArray(m.stats) && m.stats[i]) || {}, t = [];
           for (let c = 0; c < C.colors; c++) t.push(Array.isArray(p.tubes) && isInt(p.tubes[c], 0, C.tubeCap) ? p.tubes[c] : 0);
-          res.players.push({ name: netName(p.name) || '?', ctrl: p.ctrl === 'bot' ? 'bot' : 'human', tubes: t });
+          res.players.push({ name: netName(p.name) || '?', ctrl: p.ctrl === 'bot' ? 'bot' : 'human', tubes: t, stars: isInt(p.stars, 0, C.tubesToWin) ? p.stars : 0 });
           res.stats.push({ pops: isInt(st.pops, 0, 1e6) ? st.pops : 0, shots: isInt(st.shots, 0, 1e6) ? st.shots : 0, hits: isInt(st.hits, 0, 1e6) ? st.hits : 0, blocks: isInt(st.blocks, 0, 1e6) ? st.blocks : 0 });
           res.seatIds.push(Array.isArray(m.seatIds) && isInt(m.seatIds[i], 1, 1e9) ? m.seatIds[i] : 0); }
         G.res = res; on.results && on.results(res); return; }
@@ -4146,7 +4179,7 @@ const GAME = (() => {
       else if (hint.step === 3) h = 'Pull back on your tray, let go to fire';
       else if (hint.step === 4) { if (V.shots.some(s => s.to === me)) hint.step = 5; }
       else if (hint.step === 5) h = CONFIG.shieldAuto ? (key ? 'Hold SHIFT to block the shot' : 'Hold SHIELD to block the shot') : key ? 'Hold SHIFT, point at the arrow' : 'Hold SHIELD, aim at the arrow';
-      else if (hint.step === 6) { h = 'Fill any one tube to win'; hint.t += dt; if (hint.t > 5) { hint.step = 9; store.set('hints.' + myFeel, 'done'); } }
+      else if (hint.step === 6) { h = CONFIG.tubesToWin > 1 ? 'A full tube is a star. Three stars win' : 'Fill any one tube to win'; hint.t += dt; if (hint.t > 5) { hint.step = 9; store.set('hints.' + myFeel, 'done'); } }
     }
     VIEW.state.hint = h;
   }
@@ -4256,7 +4289,7 @@ const GAME = (() => {
   }
 
   /* ---------------- results ---------------- */
-  function buildRes() { const S = room.session.state; return { winner: S.winner, time: S.t, players: S.players.map(p => ({ name: p.name, ctrl: p.ctrl, tubes: p.tubes.map(t => t.length) })), stats: stats.map(st => Object.assign({}, st)), seatIds: room.session.seatIds.slice() }; }
+  function buildRes() { const S = room.session.state; return { winner: S.winner, time: S.t, players: S.players.map(p => ({ name: p.name, ctrl: p.ctrl, tubes: p.tubes.map(t => t.length), stars: p.stars })), stats: stats.map(st => Object.assign({}, st)), seatIds: room.session.seatIds.slice() }; }
   function showResults(res) {
     lastRes = res; const me = res.seatIds.indexOf(myId), played = personState(room, myId) === 'playing', w = res.players[res.winner];
     $('rtitle').textContent = !w ? 'Round over' : played && res.winner === me ? 'You win!' : w.name + ' wins!';
@@ -4265,6 +4298,7 @@ const GAME = (() => {
       const seat = room.seats[i], c = seatCell(seat ? { id: seat.id, name: p.name, type: p.ctrl, level: seat.level || '' } : { id: -9, name: p.name, type: p.ctrl, level: '' }, i, { edit: false });
       if (i === res.winner) c.classList.add('winner');
       const tubes = el('div', 'rtubes'); p.tubes.forEach((t, c2) => { const tb = el('div', 'rtube c' + c2); for (let k = CONFIG.tubeCap - 1; k >= 0; k--) tb.appendChild(el('i', k < t ? 'f' : '')); tubes.appendChild(tb); });
+      if (CONFIG.tubesToWin > 1) c.appendChild(el('div', 'rstars', '★'.repeat(p.stars || 0) + '☆'.repeat(Math.max(0, CONFIG.tubesToWin - (p.stars || 0)))));
       c.appendChild(tubes); const st2 = res.stats[i] || {}; c.appendChild(el('div', 'tag', (st2.hits || 0) + (st2.hits === 1 ? ' hit' : ' hits')));
       row.appendChild(c);
     });
@@ -4405,8 +4439,9 @@ const GAME = (() => {
   /* ---- joining ---- */
   function token(code) { // remembered per room, so a refresh or a dropped connection gets the same seat back
     if (gs.tok && gs.tokCode === code) return gs.tok;
-    const saved = store.get('tok', ''), i = saved.indexOf(':'); let t = i > 0 && saved.slice(0, i) === code && /^[A-Za-z0-9]{16}$/.test(saved.slice(i + 1)) ? saved.slice(i + 1) : '';
+    const saved = sstore.get('tok') || store.get('tok', ''), i = saved.indexOf(':'); let t = i > 0 && saved.slice(0, i) === code && /^[A-Za-z0-9]{16}$/.test(saved.slice(i + 1)) ? saved.slice(i + 1) : '';
     if (!t) { const a = new Uint8Array(16), ch = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'; try { crypto.getRandomValues(a); } catch (e) { for (let k = 0; k < 16; k++) a[k] = (Math.random() * 256) | 0; } for (const v of a) t += ch[v % 62]; store.set('tok', code + ':' + t); }
+    sstore.set('tok', code + ':' + t);   // a second copy with this tab: a quick refresh can outrun the browser saving the first
     gs.tok = t; gs.tokCode = code; return t;
   }
   function joinOpen(code, msg) { $('jcode').value = code || ''; $('jname').value = store.get('name', ''); $('jmsg').textContent = msg || ''; show('join'); }
@@ -4440,7 +4475,7 @@ const GAME = (() => {
   function gWelcome(name) {
     if (mode === 'solo') myIdSolo = myId;
     mode = 'guest'; gs.state = 'in'; gs.since = 0; myId = GN.id; room = GN.room; GN.resetRound(); GN.lastRx = performance.now(); GN.held = false;
-    if (name) store.set('name', name); sstore.set('in', gs.code); setUrl(gs.code); setOthers(); wake(true); noteOff(); $('jmsg').textContent = '';
+    if (name) { store.set('name', name); sstore.set('name', name); } sstore.set('in', gs.code); setUrl(gs.code); setOthers(); wake(true); noteOff(); $('jmsg').textContent = '';
     if (document.hidden && glink) glink.send({ t: 'away' });
   }
   function gNo(why) {
@@ -4498,15 +4533,16 @@ const GAME = (() => {
   let tuneOpen = false;
   /* "Try: new feel / old feel": one switch for everything in FEELS (sim.js). Remembered on this device. */
   let myFeel = 'new', myGame = 'simple';
-  const feelKey = () => myFeel === 'old' ? 'old' : myGame === 'full' ? 'newfull' : 'new';
+  const feelKey = () => myFeel === 'old' ? 'old' : myGame === 'full' ? 'newfull' : myGame === 'quick' ? 'new1' : 'new';
   function chooseFeel(name, game, quiet) {
     if (room.phase === 'round') return;
-    myFeel = name === 'old' ? 'old' : 'new'; if (game) myGame = game === 'full' ? 'full' : 'simple';
+    myFeel = name === 'old' ? 'old' : 'new'; if (game) myGame = game === 'full' || game === 'quick' ? game : 'simple';
     setFeel(feelKey(), mode === 'guest' && GN && GN.feel ? GN.feel : undefined); store.set('feel', myFeel); store.set('game', myGame);
     $('feelnew').classList.toggle('sel', myFeel === 'new'); $('feelold').classList.toggle('sel', myFeel === 'old');
-    $('gamerow').style.display = myFeel === 'new' ? '' : 'none'; $('gsimple').classList.toggle('sel', myGame === 'simple'); $('gfull').classList.toggle('sel', myGame === 'full');
-    $('feelnote').textContent = myFeel === 'old' ? 'The full game as it was: SUCK button, aimed shield, cards and powers.' : myGame === 'simple' ? 'Press a ball and hold. Fill a tube of 4. Caged balls are ammo. Nothing else.' : 'New controls, with cards, power balls and the mirror back on.';
-    const kp = document.querySelector('.keys'); if (kp) kp.textContent = myFeel === 'new' ? (myGame === 'simple' ? 'Desktop: hold the mouse on a ball · Shift shields' : 'Desktop: hold the mouse on a ball · Shift shields · 1–5 cards · D draws · Esc cancels') : 'Desktop: mouse drags · Space sucks · Shift shields · 1–5 cards · D draws · Esc cancels';
+    $('gamerow').style.display = myFeel === 'new' ? '' : 'none'; $('gquick').classList.toggle('sel', myGame === 'quick'); $('gsimple').classList.toggle('sel', myGame === 'simple'); $('gfull').classList.toggle('sel', myGame === 'full');
+    $('feelnote').textContent = myFeel === 'old' ? 'The full game as it was: SUCK button, aimed shield, cards and powers.' : myGame === 'quick' ? 'The simple game, but the first full tube wins.' : myGame === 'simple' ? 'Press a ball and hold. Four of a colour fill a tube and score a star. Three stars win.' : 'New controls, with cards, power balls and the mirror back on.';
+    document.querySelector('.sub').textContent = CONFIG.tubesToWin > 1 ? 'Vacuum up balls. Fill three tubes to win.' : 'Vacuum up balls. First to fill any one tube wins.';
+    const kp = document.querySelector('.keys'); if (kp) kp.textContent = myFeel === 'new' ? (myGame !== 'full' ? 'Desktop: hold the mouse on a ball · Shift shields' : 'Desktop: hold the mouse on a ball · Shift shields · 1–5 cards · D draws · Esc cancels') : 'Desktop: mouse drags · Space sucks · Shift shields · 1–5 cards · D draws · Esc cancels';
     const box = $('tune'); if (box.dataset.built) { box.dataset.built = ''; $('tunelist').textContent = ''; if (tuneOpen) { tuneOpen = false; toggleTune(); } }   // the sliders show the new numbers
     hint.step = store.get('hints.' + myFeel, '') === 'done' ? 9 : 0; hint.t = 0;
     if (!quiet) AUDIO.play('button', 0.8);
@@ -4523,7 +4559,7 @@ const GAME = (() => {
   function start() {
     const canvas = $('stage'); VIEW.init(canvas);
     try { ui.touch = window.matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0; } catch (e) { }
-    chooseFeel(store.get('feel', 'new'), store.get('game', 'simple'), true); $('feelnew').onclick = () => chooseFeel('new'); $('feelold').onclick = () => chooseFeel('old'); $('gsimple').onclick = () => chooseFeel('new', 'simple'); $('gfull').onclick = () => chooseFeel('new', 'full');
+    chooseFeel(store.get('feel', 'new'), store.get('game', 'simple'), true); $('feelnew').onclick = () => chooseFeel('new'); $('feelold').onclick = () => chooseFeel('old'); $('gquick').onclick = () => chooseFeel('new', 'quick'); $('gsimple').onclick = () => chooseFeel('new', 'simple'); $('gfull').onclick = () => chooseFeel('new', 'full');
     VIEW.state.hand = store.get('hand', 'R') === 'L' ? 'L' : 'R'; VIEW.state.haptics = store.get('vib', '1') !== '0'; AUDIO.setMute(store.get('mute', '0') === '1'); $('mute').classList.toggle('off', AUDIO.muted);
     let r = joinHuman(room, store.get('name', '')); if (!r.ok) r = joinHuman(room, ''); myId = r.seat.id;
     const lvl = store.get('level', 'easy'); for (let i = 0; i < (store.get('feel', 'new') === 'old' ? 3 : 2); i++) addBot(room, lvl);   // new feel opens on a smaller table: two bots   // a first game is against easy bots
@@ -4575,7 +4611,7 @@ const GAME = (() => {
     setOthers(); renderLobby(); show('lobby'); started = true; last = performance.now(); requestAnimationFrame(frame);
     // opened from an invite link or QR code (?join=CODE, #join=CODE or #CODE): go straight to joining
     let code = ''; try { const m = /[?&#]join=([^&#]*)/i.exec(location.search + location.hash) || /^#([A-Za-z0-9]+)$/.exec(location.hash); code = cleanCode(m ? decodeURIComponent(m[1]) : ''); } catch (e) { }
-    if (code.length === CONFIG.codeLen) { if (sstore.get('in') === code) joinGo(code, store.get('name', ''), 'play'); else joinOpen(code); }   // a refresh mid-game walks straight back in
+    if (code.length === CONFIG.codeLen) { if (sstore.get('in') === code) joinGo(code, sstore.get('name') || store.get('name', ''), 'play'); else joinOpen(code); }   // a refresh mid-game walks straight back in
     else if (sstore.get('hosting')) hostGo(sstore.get('hosting'));                                                                        // a host's refresh reopens the same room code
   }
   return { start, get room() { return room; }, ui, get me() { return meIndex(); }, begin, toLobby, displace,

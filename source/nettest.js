@@ -54,7 +54,7 @@ let seed = 12345; const rnd = () => { seed = (seed * 1103515245 + 12345) & 0x7ff
     ok(A.cleanEvent({ type: 'deal', player: 2, n: 1 }, 3, 30) !== null && A.cleanEvent({ type: 'deal', player: 9, n: 1 }, 3, 30) === null, 'deal event checked');
     for (const f of ['old', 'new', 'newfull']) { A.setFeel(f); ok(CONFIG.feel === f && CONFIG.oneFinger === (f !== 'old') && CONFIG.cardsOn === (f !== 'new') && CONFIG.tubeCap === (f === 'new' ? 4 : 5), 'setFeel ' + f); }
     A.setFeel('old', 'new'); ok(CONFIG.oneFinger === false && CONFIG.cardsOn === false && CONFIG.tubeCap === 4 && CONFIG.suckTime === A.FEELS.new.suckTime, 'guest keeps own controls, takes host rules');
-    A.setFeel(process.env.FEEL || 'old'); ok(process.env.FEEL === 'new' || process.env.FEEL === 'newfull' || (CONFIG.suckTime === 0.9 && CONFIG.cardsOn === true && CONFIG.tubeCap === 5 && CONFIG.zoomPool === 0.3), 'old feel restores every original value');
+    A.setFeel(process.env.FEEL || 'old'); ok(process.env.FEEL === 'new' || process.env.FEEL === 'newfull' || process.env.FEEL === 'new1' || (CONFIG.suckTime === 0.9 && CONFIG.cardsOn === true && CONFIG.tubeCap === 5 && CONFIG.zoomPool === 0.3), 'old feel restores every original value');
   }
   for (let i = 0; i < 30000; i++) {
     let buf; const m = i % 4;

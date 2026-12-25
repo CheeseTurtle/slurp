@@ -92,6 +92,8 @@ const CONFIG = {
   onlyKnock: false,      // true: every power ball is a plain knock (no split, heavy or colour change)
   cardDelay: 0,          // seconds before the first card is dealt (0 = everyone starts with startCards)
   cardEvery: 12,         //   then one more every this many seconds, up to startCards
+  tubesToWin: 1,         // fill this many tubes to win; each full one empties into the pool and scores a star
+  lateFrom: 0, lateOver: 30,   // seconds into a round when the last ball's extra grip and fresh ammo start to fade, and how long the fade takes (0 = never)
   powersAfter: 0,        // seconds before split / heavy / colour-change can form; until then every power is a plain knock
 };
 /* The lobby's choices. 'old' is exactly the game as it was. 'new' is the new feel with the Simple game (the default);
@@ -108,11 +110,14 @@ const FEELS = {
   old: {},
   new: Object.assign({}, FEEL_NEW, {   // Simple: vacuum, colour tubes, plain knock ammo, cannon, one-button shield. Nothing else.
     cardsOn: false, onlyKnock: true, meterPerShot: 0,
-    tubeCap: 4, suckTime: 0.55, tubeDrag: [1, 1.2, 1.7, 2.8], botPauseMul: 0.6,   // four-ball tubes; the last ball resists most: that is the match-point tug
+    tubeCap: 4, suckTime: 0.55, botPauseMul: 0.6,
+    minPerColor: 11, ballsPerColorPerPlayer: 3,   // enough balls that the pool never runs dry while everyone holds some
+    tubesToWin: 3, tubeDrag: [1, 1.1, 1.3, 1.8], lateFrom: 60, lateOver: 30,   // each full tube is a star and empties; three stars win. The last ball only resists a little, and less as a round gets long
     armBasePerSec: 0.5, armPerPlayerPerSec: 0.1,
   }),
   newfull: Object.assign({}, FEEL_NEW, { botPauseMul: 0.75, armBasePerSec: 0.75, armPerPlayerPerSec: 0.15 }),   // Everything: cards, powers, mirror, five-ball tubes
 };
+FEELS.new1 = Object.assign({}, FEELS.new, { tubesToWin: 1, tubeDrag: [1, 1.2, 1.7, 2.8], lateFrom: 40, lateOver: 25 });   // Quick: the same simple game, first full tube wins
 const FEEL_BASE = {};
 const FEEL_DEVICE = ['oneFinger', 'shieldAuto', 'dockGrab', 'smartAim', 'nozzleGauge', 'quietText', 'bigOpp', 'zoomPool', 'lensMag'];   // how this device is played and drawn; the rest are rules
 /* setFeel(mine) in a game of my own. As a guest: setFeel(mine, hostFeel): my own controls, the host's rules. */
@@ -197,7 +202,7 @@ function createGame(opts) {
     const p = { id: i, name: o.name || ('P' + (i + 1)), ctrl: o.ctrl || 'bot', tubes: [], ammo: [], inc: [], inAmmo: 0,
       noz: { x: d.x, y: d.y, on: false, docked: true, spd: 0, vx: 0, vy: 0 }, chain: 0, chainT: 0, dealt: 0, surge: 0, wantSuck: false, target: -1, lockT: 0, locked: false,
       fullTarget: -1, puff: 0, popCool: 0, suckF: 0, pull: 0, aim: -1, cool: 0, shield: false, shieldAim: Math.PI / 2,
-      meter: 0, mirror: 0, cards: [], loaded: null, credit: 0, draws: 0, superT: 0, superKind: null };
+      meter: 0, mirror: 0, cards: [], loaded: null, credit: 0, draws: 0, superT: 0, superKind: null, stars: 0 };
     for (let c = 0; c < C.colors; c++) { p.tubes.push([]); p.inc.push(0); }
     if (C.cardsOn && !(C.cardDelay > 0)) for (let k = 0; k < C.startCards; k++) p.cards.push(pickWeighted(S, CARDS, c => !c.bad));
     S.players.push(p);
@@ -273,6 +278,7 @@ function moveToward(o, tx, ty, maxd) {
 }
 
 /* ---- vacuum tug of war ---- */
+function late(S) { const C = CONFIG; return C.lateFrom ? clamp(1 - (S.t - C.lateFrom) / C.lateOver, 0, 1) : 1; }   // 1 early in a round, easing to 0
 function suction(S, dt) {
   const C = CONFIG, pulls = [];
   for (const b of S.balls) if (b.state === POOL) { b.nPull = 0; b.mask = 0; b.fx = 0; b.fy = 0; b._m1 = 0; b._m2 = 0; }
@@ -312,7 +318,8 @@ function suction(S, dt) {
   for (let i = 0; i < pulls.length; i += 4) {
     const p = pulls[i], b = pulls[i + 1], F = pulls[i + 2], d = pulls[i + 3];
     if (!b.prog) b.prog = {};
-    const drag = isAmmo(b) ? 1 : C.tubeDrag[Math.min(C.tubeDrag.length - 1, p.tubes[b.color].length + p.inc[b.color])] || 1;
+    let drag = isAmmo(b) ? 1 : C.tubeDrag[Math.min(C.tubeDrag.length - 1, p.tubes[b.color].length + p.inc[b.color])] || 1;
+    if (C.lateFrom && drag > 1) drag = 1 + (drag - 1) * late(S);   // a long round loosens its grip on the last ball, so it can't become a siege
     const boost = C.chain && p.chain > 1 ? 1 + C.chainBoost * (Math.min(p.chain, C.chainMax) - 1) : 1;
     const rate = (F - C.contest * (F >= b._m1 ? b._m2 : b._m1)) * boost / (C.suckTime * drag);   // only your strongest rival holds you back, so a crowd can never deadlock
     const pr = b.prog[p.id] = clamp((b.prog[p.id] || 0) + rate * dt, 0, 1);
@@ -404,7 +411,14 @@ function deposit(S, p, b) {
   ev(S, 'deposit', { player: p.id, color: b.color, ammo: isAmmo(b), kind: b.kind, count });
   if (!isAmmo(b) && count >= CONFIG.tubeCap) win(S, p);
 }
-function win(S, p) { if (S.phase !== 'play') return; S.phase = 'over'; S.winner = p.id; ev(S, 'win', { player: p.id }); }
+/* a tube is full. With tubesToWin > 1 it is a point: the tube empties back into the pool and play goes on */
+function win(S, p) {
+  if (S.phase !== 'play') return;
+  if (++p.stars < CONFIG.tubesToWin) {
+    for (let c = 0; c < CONFIG.colors; c++) if (p.tubes[c].length >= CONFIG.tubeCap) { ev(S, 'cash', { player: p.id, color: c, count: p.stars }); while (p.tubes[c].length) spill(S, p, c); }
+    S.lastAct = S.t; return;
+  }
+  S.phase = 'over'; S.winner = p.id; ev(S, 'win', { player: p.id }); }
 /* send a ball flying back to the pool. start point = between players src and src2 (srcU 0..1) */
 function toPool(S, b, src, src2, srcU) {
   b.state = RET; b.t = 0; b.owner = -1; b.src = src; b.src2 = src2 === undefined ? src : src2; b.srcU = srcU || 0; b.prog = null;

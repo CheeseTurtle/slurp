@@ -31,7 +31,7 @@ function encodeSnap(V, m) {
     w8((p.noz.on ? 1 : 0) | (p.noz.docked ? 2 : 0) | (p.wantSuck ? 4 : 0) | (p.locked ? 8 : 0) | (p.shield ? 16 : 0));
     w8(p.target < 0 ? 255 : p.target); w8(p.fullTarget < 0 ? 255 : p.fullTarget);
     w8(q8(p.puff, 2)); w8(q8(p.suckF, 4)); w8(q8(p.pull, 1)); w8(p.aim < 0 ? 255 : p.aim); w8(q8(p.shieldAim, Math.PI));
-    w8(q8(p.meter, 1)); w8(q8(p.mirror, 10)); w8(q8(p.superT, 51)); w8(p.superKind ? NET_KINDS.indexOf(p.superKind) + 1 : 0); w8(q8(p.cool, 2.55));
+    w8(q8(p.meter, 1)); w8(q8(p.mirror, 10)); w8(q8(p.superT, 51)); w8(p.superKind ? NET_KINDS.indexOf(p.superKind) + 1 : 0); w8(q8(p.cool, 2.55)); w8(p.stars);
     w8(p.credit); w8(p.draws); w8(p.cardCount); w8(p.loaded ? NET_CARDS.indexOf(p.loaded) + 1 : 0);
     for (let c = 0; c < C.colors; c++) w8(p.tubes[c].length | (p.inc[c] << 4));
     w8(p.inAmmo | (p.ammo.length << 4)); for (const id of p.ammo) w8(id);
@@ -74,7 +74,7 @@ function decodeSnap(buf) {
       const p = { id: i, name: '', ctrl: 'human', noz: { x: ri16(), y: ri16(), on: false, docked: false, spd: 0 }, cards: [] }, f = r8();
       p.noz.on = !!(f & 1); p.noz.docked = !!(f & 2); p.wantSuck = !!(f & 4); p.locked = !!(f & 8); p.shield = !!(f & 16);
       p.target = idx(r8()); p.fullTarget = idx(r8()); p.puff = r8() / 255 * 2; p.suckF = r8() / 255 * 4; p.pull = r8() / 255; p.aim = idx(r8()); p.shieldAim = r8() / 255 * Math.PI;
-      p.meter = r8() / 255; p.mirror = r8() / 255 * 10; p.superT = r8() / 255 * 51; const sk = r8(); p.superKind = sk ? NET_KINDS[sk - 1] : null; p.cool = r8() / 255 * 2.55;
+      p.meter = r8() / 255; p.mirror = r8() / 255 * 10; p.superT = r8() / 255 * 51; const sk = r8(); p.superKind = sk ? NET_KINDS[sk - 1] : null; p.cool = r8() / 255 * 2.55; p.stars = r8(); if (p.stars > C.tubesToWin) return null;
       p.credit = r8(); p.draws = r8(); p.cardCount = r8(); const ld = r8(); p.loaded = ld ? NET_CARDS[ld - 1] : null;
       if (p.aim >= n || (sk && (!p.superKind || sk === 1)) || (ld && !p.loaded) || p.cardCount > C.maxHand + 1) return null;
       p.tubes = []; p.inc = [];
@@ -145,7 +145,7 @@ const EV_SPEC = {
   draw: { player: 'P', card: 'D', bad: 'b', global: 'b' }, card: { player: 'P', card: 'E', global: 'b' }, surge: { player: 'P', color: 'C' },
   shuffle: { player: 'P', global: 'b', n: 'n' }, supercharge: { player: 'P', global: 'b', kind: 'Q' }, wipeout: { player: 'P', global: 'b' },
   backfire: { target: 'P', color: 'C', n: 'n' }, abduct: { target: 'P', to: 'P', color: 'C', n: 'n', steal: 'b' }, recolor: { target: 'P', from: 'C', color: 'C', count: 'i' },
-  quake: {}, win: { player: 'P' },
+  quake: {}, win: { player: 'P' }, cash: { player: 'P', color: 'C', count: 'n' },
 };
 function cleanEvent(e, n, nb) {
   if (!e || typeof e !== 'object' || typeof e.type !== 'string' || !Object.prototype.hasOwnProperty.call(EV_SPEC, e.type)) return null;
@@ -409,7 +409,7 @@ function netGuest(on) {   // on: { welcome, no, room, start, results, hold, end,
         const res = { winner: isInt(m.winner, -1, n - 1) ? m.winner : -1, time: typeof m.time === 'number' && m.time >= 0 && m.time < 1e6 ? m.time : 0, players: [], stats: [], seatIds: [] };
         for (let i = 0; i < n; i++) { const p = m.players[i] || {}, st = (Array.isArray(m.stats) && m.stats[i]) || {}, t = [];
           for (let c = 0; c < C.colors; c++) t.push(Array.isArray(p.tubes) && isInt(p.tubes[c], 0, C.tubeCap) ? p.tubes[c] : 0);
-          res.players.push({ name: netName(p.name) || '?', ctrl: p.ctrl === 'bot' ? 'bot' : 'human', tubes: t });
+          res.players.push({ name: netName(p.name) || '?', ctrl: p.ctrl === 'bot' ? 'bot' : 'human', tubes: t, stars: isInt(p.stars, 0, C.tubesToWin) ? p.stars : 0 });
           res.stats.push({ pops: isInt(st.pops, 0, 1e6) ? st.pops : 0, shots: isInt(st.shots, 0, 1e6) ? st.shots : 0, hits: isInt(st.hits, 0, 1e6) ? st.hits : 0, blocks: isInt(st.blocks, 0, 1e6) ? st.blocks : 0 });
           res.seatIds.push(Array.isArray(m.seatIds) && isInt(m.seatIds[i], 1, 1e9) ? m.seatIds[i] : 0); }
         G.res = res; on.results && on.results(res); return; }

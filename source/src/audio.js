@@ -502,6 +502,7 @@ const AUDIO = (() => {
         case 'supercharge': play('superOn', mine || e.global ? 0.9 : 0.3, e.global ? 0 : p, 0, { mine: mine || !!e.global }); break;
         case 'superEnd': if (mine) play('superOff', 0.8); break;
         case 'quake': play('quake', 0.8, 0); break;
+        case 'cash': play('mirrorReady', mine ? 1 : 0.35, p); if (mine) play('hitBackfire', 0.5, 0, 4); break;
         case 'win': play(mine || me < 0 ? 'win' : 'lose', 1, 0); break;   // watchers hear the fanfare
       }
     } catch (x) { }

@@ -1,16 +1,17 @@
 # Slurp!
 
 A small party game for the browser. Everyone has a vacuum nozzle, three colour tubes and a cannon.
-Suck balls out of the shared pool; the first player to fill any one tube with five balls of its colour wins the round.
+Suck balls out of the shared pool; fill a tube with balls of its colour to score.
 Caged balls are ammunition: fire them at other players to knock their balls loose, and raise your shield to block what comes back.
 
 It is one static page (`index.html`). There is no server to run.
 
 ## Two feels, one switch
 
-The lobby has **Try: new feel / old feel**, and under new feel **Game: Simple / Everything**. The choice is remembered on the device.
+The lobby has **Try: new feel / old feel**, and under new feel **Game: Quick / Simple / Everything**. The choice is remembered on the device.
 
-- **new feel, Simple** (the default): press on a ball with one finger and hold; it pops into your tube. Tubes hold 4. Caged balls are ammo for the cannon. SHIELD is one button and turns to face the shot by itself. No cards, no power balls, no mirror. A new table opens with two bots.
+- **new feel, Simple** (the default): press on a ball with one finger and hold; it pops into your tube. Tubes hold 4; a full tube scores a star and empties back into the pool, and three stars win. Caged balls are ammo for the cannon. SHIELD is one button and turns to face the shot by itself. No cards, no power balls, no mirror. A new table opens with two bots.
+- **new feel, Quick**: the same simple game, but the first full tube wins.
 - **new feel, Everything**: the same controls with cards, power balls, the mirror and five-ball tubes back on.
 - **old feel**: the full game exactly as it was (SUCK button, aimed shield, cards and powers from the start). "How to play" below describes this one.
 

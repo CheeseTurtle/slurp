@@ -203,7 +203,7 @@ const GAME = (() => {
       else if (hint.step === 3) h = 'Pull back on your tray, let go to fire';
       else if (hint.step === 4) { if (V.shots.some(s => s.to === me)) hint.step = 5; }
       else if (hint.step === 5) h = CONFIG.shieldAuto ? (key ? 'Hold SHIFT to block the shot' : 'Hold SHIELD to block the shot') : key ? 'Hold SHIFT, point at the arrow' : 'Hold SHIELD, aim at the arrow';
-      else if (hint.step === 6) { h = 'Fill any one tube to win'; hint.t += dt; if (hint.t > 5) { hint.step = 9; store.set('hints.' + myFeel, 'done'); } }
+      else if (hint.step === 6) { h = CONFIG.tubesToWin > 1 ? 'A full tube is a star. Three stars win' : 'Fill any one tube to win'; hint.t += dt; if (hint.t > 5) { hint.step = 9; store.set('hints.' + myFeel, 'done'); } }
     }
     VIEW.state.hint = h;
   }
@@ -313,7 +313,7 @@ const GAME = (() => {
   }
 
   /* ---------------- results ---------------- */
-  function buildRes() { const S = room.session.state; return { winner: S.winner, time: S.t, players: S.players.map(p => ({ name: p.name, ctrl: p.ctrl, tubes: p.tubes.map(t => t.length) })), stats: stats.map(st => Object.assign({}, st)), seatIds: room.session.seatIds.slice() }; }
+  function buildRes() { const S = room.session.state; return { winner: S.winner, time: S.t, players: S.players.map(p => ({ name: p.name, ctrl: p.ctrl, tubes: p.tubes.map(t => t.length), stars: p.stars })), stats: stats.map(st => Object.assign({}, st)), seatIds: room.session.seatIds.slice() }; }
   function showResults(res) {
     lastRes = res; const me = res.seatIds.indexOf(myId), played = personState(room, myId) === 'playing', w = res.players[res.winner];
     $('rtitle').textContent = !w ? 'Round over' : played && res.winner === me ? 'You win!' : w.name + ' wins!';
@@ -322,6 +322,7 @@ const GAME = (() => {
       const seat = room.seats[i], c = seatCell(seat ? { id: seat.id, name: p.name, type: p.ctrl, level: seat.level || '' } : { id: -9, name: p.name, type: p.ctrl, level: '' }, i, { edit: false });
       if (i === res.winner) c.classList.add('winner');
       const tubes = el('div', 'rtubes'); p.tubes.forEach((t, c2) => { const tb = el('div', 'rtube c' + c2); for (let k = CONFIG.tubeCap - 1; k >= 0; k--) tb.appendChild(el('i', k < t ? 'f' : '')); tubes.appendChild(tb); });
+      if (CONFIG.tubesToWin > 1) c.appendChild(el('div', 'rstars', '★'.repeat(p.stars || 0) + '☆'.repeat(Math.max(0, CONFIG.tubesToWin - (p.stars || 0)))));
       c.appendChild(tubes); const st2 = res.stats[i] || {}; c.appendChild(el('div', 'tag', (st2.hits || 0) + (st2.hits === 1 ? ' hit' : ' hits')));
       row.appendChild(c);
     });
@@ -462,8 +463,9 @@ const GAME = (() => {
   /* ---- joining ---- */
   function token(code) { // remembered per room, so a refresh or a dropped connection gets the same seat back
     if (gs.tok && gs.tokCode === code) return gs.tok;
-    const saved = store.get('tok', ''), i = saved.indexOf(':'); let t = i > 0 && saved.slice(0, i) === code && /^[A-Za-z0-9]{16}$/.test(saved.slice(i + 1)) ? saved.slice(i + 1) : '';
+    const saved = sstore.get('tok') || store.get('tok', ''), i = saved.indexOf(':'); let t = i > 0 && saved.slice(0, i) === code && /^[A-Za-z0-9]{16}$/.test(saved.slice(i + 1)) ? saved.slice(i + 1) : '';
     if (!t) { const a = new Uint8Array(16), ch = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'; try { crypto.getRandomValues(a); } catch (e) { for (let k = 0; k < 16; k++) a[k] = (Math.random() * 256) | 0; } for (const v of a) t += ch[v % 62]; store.set('tok', code + ':' + t); }
+    sstore.set('tok', code + ':' + t);   // a second copy with this tab: a quick refresh can outrun the browser saving the first
     gs.tok = t; gs.tokCode = code; return t;
   }
   function joinOpen(code, msg) { $('jcode').value = code || ''; $('jname').value = store.get('name', ''); $('jmsg').textContent = msg || ''; show('join'); }
@@ -497,7 +499,7 @@ const GAME = (() => {
   function gWelcome(name) {
     if (mode === 'solo') myIdSolo = myId;
     mode = 'guest'; gs.state = 'in'; gs.since = 0; myId = GN.id; room = GN.room; GN.resetRound(); GN.lastRx = performance.now(); GN.held = false;
-    if (name) store.set('name', name); sstore.set('in', gs.code); setUrl(gs.code); setOthers(); wake(true); noteOff(); $('jmsg').textContent = '';
+    if (name) { store.set('name', name); sstore.set('name', name); } sstore.set('in', gs.code); setUrl(gs.code); setOthers(); wake(true); noteOff(); $('jmsg').textContent = '';
     if (document.hidden && glink) glink.send({ t: 'away' });
   }
   function gNo(why) {
@@ -555,15 +557,16 @@ const GAME = (() => {
   let tuneOpen = false;
   /* "Try: new feel / old feel": one switch for everything in FEELS (sim.js). Remembered on this device. */
   let myFeel = 'new', myGame = 'simple';
-  const feelKey = () => myFeel === 'old' ? 'old' : myGame === 'full' ? 'newfull' : 'new';
+  const feelKey = () => myFeel === 'old' ? 'old' : myGame === 'full' ? 'newfull' : myGame === 'quick' ? 'new1' : 'new';
   function chooseFeel(name, game, quiet) {
     if (room.phase === 'round') return;
-    myFeel = name === 'old' ? 'old' : 'new'; if (game) myGame = game === 'full' ? 'full' : 'simple';
+    myFeel = name === 'old' ? 'old' : 'new'; if (game) myGame = game === 'full' || game === 'quick' ? game : 'simple';
     setFeel(feelKey(), mode === 'guest' && GN && GN.feel ? GN.feel : undefined); store.set('feel', myFeel); store.set('game', myGame);
     $('feelnew').classList.toggle('sel', myFeel === 'new'); $('feelold').classList.toggle('sel', myFeel === 'old');
-    $('gamerow').style.display = myFeel === 'new' ? '' : 'none'; $('gsimple').classList.toggle('sel', myGame === 'simple'); $('gfull').classList.toggle('sel', myGame === 'full');
-    $('feelnote').textContent = myFeel === 'old' ? 'The full game as it was: SUCK button, aimed shield, cards and powers.' : myGame === 'simple' ? 'Press a ball and hold. Fill a tube of 4. Caged balls are ammo. Nothing else.' : 'New controls, with cards, power balls and the mirror back on.';
-    const kp = document.querySelector('.keys'); if (kp) kp.textContent = myFeel === 'new' ? (myGame === 'simple' ? 'Desktop: hold the mouse on a ball · Shift shields' : 'Desktop: hold the mouse on a ball · Shift shields · 1–5 cards · D draws · Esc cancels') : 'Desktop: mouse drags · Space sucks · Shift shields · 1–5 cards · D draws · Esc cancels';
+    $('gamerow').style.display = myFeel === 'new' ? '' : 'none'; $('gquick').classList.toggle('sel', myGame === 'quick'); $('gsimple').classList.toggle('sel', myGame === 'simple'); $('gfull').classList.toggle('sel', myGame === 'full');
+    $('feelnote').textContent = myFeel === 'old' ? 'The full game as it was: SUCK button, aimed shield, cards and powers.' : myGame === 'quick' ? 'The simple game, but the first full tube wins.' : myGame === 'simple' ? 'Press a ball and hold. Four of a colour fill a tube and score a star. Three stars win.' : 'New controls, with cards, power balls and the mirror back on.';
+    document.querySelector('.sub').textContent = CONFIG.tubesToWin > 1 ? 'Vacuum up balls. Fill three tubes to win.' : 'Vacuum up balls. First to fill any one tube wins.';
+    const kp = document.querySelector('.keys'); if (kp) kp.textContent = myFeel === 'new' ? (myGame !== 'full' ? 'Desktop: hold the mouse on a ball · Shift shields' : 'Desktop: hold the mouse on a ball · Shift shields · 1–5 cards · D draws · Esc cancels') : 'Desktop: mouse drags · Space sucks · Shift shields · 1–5 cards · D draws · Esc cancels';
     const box = $('tune'); if (box.dataset.built) { box.dataset.built = ''; $('tunelist').textContent = ''; if (tuneOpen) { tuneOpen = false; toggleTune(); } }   // the sliders show the new numbers
     hint.step = store.get('hints.' + myFeel, '') === 'done' ? 9 : 0; hint.t = 0;
     if (!quiet) AUDIO.play('button', 0.8);
@@ -580,7 +583,7 @@ const GAME = (() => {
   function start() {
     const canvas = $('stage'); VIEW.init(canvas);
     try { ui.touch = window.matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0; } catch (e) { }
-    chooseFeel(store.get('feel', 'new'), store.get('game', 'simple'), true); $('feelnew').onclick = () => chooseFeel('new'); $('feelold').onclick = () => chooseFeel('old'); $('gsimple').onclick = () => chooseFeel('new', 'simple'); $('gfull').onclick = () => chooseFeel('new', 'full');
+    chooseFeel(store.get('feel', 'new'), store.get('game', 'simple'), true); $('feelnew').onclick = () => chooseFeel('new'); $('feelold').onclick = () => chooseFeel('old'); $('gquick').onclick = () => chooseFeel('new', 'quick'); $('gsimple').onclick = () => chooseFeel('new', 'simple'); $('gfull').onclick = () => chooseFeel('new', 'full');
     VIEW.state.hand = store.get('hand', 'R') === 'L' ? 'L' : 'R'; VIEW.state.haptics = store.get('vib', '1') !== '0'; AUDIO.setMute(store.get('mute', '0') === '1'); $('mute').classList.toggle('off', AUDIO.muted);
     let r = joinHuman(room, store.get('name', '')); if (!r.ok) r = joinHuman(room, ''); myId = r.seat.id;
     const lvl = store.get('level', 'easy'); for (let i = 0; i < (store.get('feel', 'new') === 'old' ? 3 : 2); i++) addBot(room, lvl);   // new feel opens on a smaller table: two bots   // a first game is against easy bots
@@ -632,7 +635,7 @@ const GAME = (() => {
     setOthers(); renderLobby(); show('lobby'); started = true; last = performance.now(); requestAnimationFrame(frame);
     // opened from an invite link or QR code (?join=CODE, #join=CODE or #CODE): go straight to joining
     let code = ''; try { const m = /[?&#]join=([^&#]*)/i.exec(location.search + location.hash) || /^#([A-Za-z0-9]+)$/.exec(location.hash); code = cleanCode(m ? decodeURIComponent(m[1]) : ''); } catch (e) { }
-    if (code.length === CONFIG.codeLen) { if (sstore.get('in') === code) joinGo(code, store.get('name', ''), 'play'); else joinOpen(code); }   // a refresh mid-game walks straight back in
+    if (code.length === CONFIG.codeLen) { if (sstore.get('in') === code) joinGo(code, sstore.get('name') || store.get('name', ''), 'play'); else joinOpen(code); }   // a refresh mid-game walks straight back in
     else if (sstore.get('hosting')) hostGo(sstore.get('hosting'));                                                                        // a host's refresh reopens the same room code
   }
   return { start, get room() { return room; }, ui, get me() { return meIndex(); }, begin, toLobby, displace,

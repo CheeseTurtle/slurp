@@ -166,7 +166,7 @@ const VIEW = (() => {
     const p = L.P[i]; return p.me ? { x: p.x + 30 * p.s * L.hs, y: p.y - (75 - 22 * k) * p.s, r: 10 * p.s } : { x: p.x + 47 * p.s, y: p.y - (84 - 11 * k) * p.s, r: 4.6 * p.s };
   }
   function cannonAt(i) { const p = L.P[i]; return p.me ? { x: p.x + 30 * p.s * L.hs, y: p.y - 112 * p.s, s: p.s } : { x: p.x + 20 * p.s, y: p.y - 70 * p.s, s: p.s * 0.62 }; }
-  function dockAt(i) { const p = L.P[i]; return p.me ? { x: p.x + 92 * p.s * L.hs, y: p.y - 30 * p.s } : { x: p.x + (clamp(p.dx * 140, -64, 64) + (Math.abs(p.dy) > 0.7 ? 26 : 0)) * p.s, y: p.y + clamp(p.dy * 240, -118, 112) * p.s }; }
+  function dockAt(i) { const p = L.P[i]; return p.me ? { x: p.x + 92 * p.s * L.hs, y: p.y - 30 * p.s } : { x: p.x + (clamp(p.dx * 140, -64, 64) + (Math.abs(p.dy) > 0.7 ? 26 : 0)) * p.s, y: p.y + clamp(p.dy * 240, -118, 112 + (CONFIG.tubesToWin > 1 ? 26 : 0)) * p.s }; }
   function bodyAt(i) { const p = L.P[i]; return p.me ? L.body : { x: p.x, y: p.y }; }
   /* shield angles: phi (sim, 0..PI) <-> psi (screen direction from my body to where that opponent sits) */
   function psiOf(phi) { return phi; }   // my front arc is drawn 1:1, so 30% of the arc looks like 30%
@@ -287,6 +287,10 @@ const VIEW = (() => {
           break; }
         case 'abduct': { st.fx.abduct = e; const a = tubeBottom(e.target, e.color), b = e.steal ? cannonAt(e.to) : { x: L.cx, y: L.cy }; st.vp[e.target].kick[e.color] = { t: 0, amp: CONFIG.tubeKickFourth }; st.parts.push({ x: a.x, y: a.y - 50 * L.P[e.target].s, x2: b.x, y2: b.y, t: 0, life: e.steal ? 0.4 : 0.62, claw: true, scoop: !e.steal, col: 0x9a7be0, size: 0 }); break; }
         case 'recolor': { st.vp[e.target].wash = { t: 0, c: e.color }; if (e.count > 0) st.vp[e.target].kick[e.color] = { t: 0, amp: CONFIG.tubeKick }; const b = slot(e.target, e.color, Math.max(0, e.count - 1)); ring(b.x, b.y, BALL_COLS[e.color].hex, 24 * L.P[e.target].s, 0.35); break; }
+        case 'cash': { // a full tube: it scores a star, then pours back into the pool
+          const vq = st.vp[e.player]; vq.starT = 0; jolt(e.player, 8, 0, 1, 4); sfx('mirrorReady', e.player === me ? 1 : 0.35, L.P[e.player].x);
+          if (e.player === me) { sfx('hitBackfire', 0.5); hitText('Tube filled! Star ' + e.count, e.count === CONFIG.tubesToWin - 1 ? 'one more wins it' : (CONFIG.tubesToWin - e.count) + ' more to win'); buzz([25, 30, 50]); }
+          break; }
         case 'quake': sfx('quake', 0.8); for (let i = 0; i < V.n; i++) jolt(i, 6, 0, 1, 4); float(L.cx, L.cy - L.R - 12, 'Tremor!', INKN, 15); break;
         case 'win': { let wc = 0; V.players[e.player].tubes.forEach((t, c) => { if (t.length >= CONFIG.tubeCap) wc = c; }); st.win = { who: e.player, t: 0, color: wc }; st.vp[e.player].kick[wc] = { t: 0, amp: CONFIG.tubeKickFourth }; if (e.player === me) buzz([20, 40, 20, 40, 60]); break; }
         case 'drawReady': if (e.player === me) sfx('tick', 0.8); break;
@@ -383,7 +387,16 @@ const VIEW = (() => {
     }
     return { x, y, a };
   }
-  function nearWin(p) { for (const t of p.tubes) if (t.length === CONFIG.tubeCap - 1) return true; return false; }
+  /* tube stars: filled for each full tube; the newest one pops in */
+  function stars(g, i, cx, cy, r, gap) {
+    const p = V.players[i], vp = st.vp[i], N = CONFIG.tubesToWin, on = p.stars || 0;
+    for (let k = 0; k < N; k++) {
+      const nw = k === on - 1 && vp.starT < 0.6, f = nw && !st.reduced ? 1 + 1.4 * Math.exp(-7 * vp.starT) : 1, R = r * f, x = cx + (k - (N - 1) / 2) * gap, q = [];
+      for (let j = 0; j < 10; j++) { const a = -Math.PI / 2 + j * Math.PI / 5, rr = j % 2 ? R * 0.5 : R; q.push(x + Math.cos(a) * rr, cy + Math.sin(a) * rr); }
+      g.lineStyle({ width: Math.max(1.2, r * 0.22), color: INKN, alpha: k < on ? 1 : 0.35, join: PIXI.LINE_JOIN.ROUND }); g.beginFill(k < on ? 0xf7c535 : 0xfffaf0, k < on ? 1 : 0.55); g.drawPolygon(q); g.endFill(); g.lineStyle(0);
+    }
+  }
+  function nearWin(p) { if (p.stars < CONFIG.tubesToWin - 1) return false; for (const t of p.tubes) if (t.length === CONFIG.tubeCap - 1) return true; return false; }
   function drawUnit(i) { // an opponent (or anyone, for spectators)
     const P = L.P[i], p = V.players[i], s = P.s, vp = st.vp[i], aimed = ui && ui.pulling && ui.aim === i;
     caddy(P.x + 2 * s, P.y + 16 * s, 116 * s, 160 * s, s, mixInt(0xffffff, hexInt(PLAYER_HUES[i % PLAYER_HUES.length]), aimed ? 0.75 : 0.45));
@@ -433,7 +446,7 @@ const VIEW = (() => {
       if (vp.akick) vp.akick.t += dt; if (vp.jolt) { vp.jolt.t += dt; if (vp.jolt.t > CONFIG.joltTime * 2.5) vp.jolt = null; }
       if (vp.wash) { vp.wash.t += dt; if (vp.wash.t > 0.5) vp.wash = null; }
       if (vp.tip) { vp.tip.t += dt; if (vp.tip.t > TIP_T) vp.tip = null; }
-      { const nw = nearWin(p); if (nw && !vp.wasNear && V.phase === 'play' && st.minis.length < 4 && !st.minis.some(m => m.who === i)) st.minis.push({ who: i, t: 0, text: '1 to go!' }); vp.wasNear = nw; }   // said once, when it happens; no standing marker
+      { const nw = nearWin(p); if ((vp.starT = (vp.starT === undefined ? 9 : vp.starT + dt), nw) && !vp.wasNear && V.phase === 'play' && st.minis.length < 4 && !st.minis.some(m => m.who === i)) st.minis.push({ who: i, t: 0, text: '1 to go!' }); vp.wasNear = nw; }   // said once, when it happens; no standing marker
       if (vp.gap) { vp.gap.t += dt; if (vp.gap.t > 0.7) vp.gap = null; }
       vp.recoil = Math.max(0, vp.recoil - dt * 5); vp.flinch = Math.max(0, vp.flinch - dt * 3.5); vp.gulp = Math.max(0, vp.gulp - dt * 6); vp.soot = Math.max(0, vp.soot - dt);
       const nv = nozzleView(i), dk = dockAt(i); let dx = nv.x - dk.x, dy = nv.y - dk.y; const m = Math.hypot(dx, dy);
@@ -510,15 +523,16 @@ const VIEW = (() => {
       if (q && b.state === POOL) { const k = clamp(pr / CONFIG.yankAt, 0, 1), ripe = pr >= CONFIG.yankAt, rr = q.r * (1.95 - 0.6 * k) + (ripe ? Math.sin(st.time * 26) * 1.2 * L.u : 0);
         g2.lineStyle({ width: (ripe ? 3 : 1.6) * L.u, color: ripe ? 0xffffff : BALL_COLS[b.color].hex, alpha: ripe ? 1 : 0.35 + 0.4 * k, cap: PIXI.LINE_CAP.ROUND }); g2.moveTo(q.x + rr, q.y); g2.arc(q.x, q.y, rr, 0, TAU * (ripe ? 1 : k)); g2.lineStyle(0); }
     }
+    if (CONFIG.tubesToWin > 1) for (let i = 0; i < V.n; i++) { const P = L.P[i], g = lay.g3; if (i !== me) stars(g, i, P.x + 2 * P.s, P.y + 108 * P.s, Math.max(5.5, 10 * P.s), Math.max(13, 26 * P.s)); else if (!L.portrait) stars(g, i, P.x + (L.hs > 0 ? 89 : -67) * P.s, P.y - 122 * P.s, 7.5 * P.s, 20 * P.s); }
     if (me >= 0 && CONFIG.nozzleGauge && V.phase === 'play' && L.portrait) { // my tubes again as rows of big dots, on the side my playing hand never covers. A phone on its side already has the rack beside the pool.
-      const p = V.players[me], u = L.u, cap = CONFIG.tubeCap, g = lay.g3, r = 8 * u, stp = 19 * u, pad = 7 * u, w = cap * stp + pad * 2 - (stp - 2 * r), h = CONFIG.colors * stp + pad * 2 - (stp - 2 * r);
+      const p = V.players[me], u = L.u, cap = CONFIG.tubeCap, g = lay.g3, r = 8 * u, stp = 19 * u, pad = 7 * u, w = cap * stp + pad * 2 - (stp - 2 * r), sh = CONFIG.tubesToWin > 1 ? 21 * u : 0, h = CONFIG.colors * stp + pad * 2 - (stp - 2 * r) + sh;
       const x0 = L.hs > 0 ? L.ins.l + 8 * u : L.W - L.ins.r - 8 * u - w, y0 = Math.min(L.cy + L.R * 0.92, L.shield.y - L.shield.r - 10 * u - h);   // in the corner under the pool's rim, a glance away from the balls
-      panel(g, x0, y0, w, h, 1);
-      for (let c = 0; c < CONFIG.colors; c++) { const n = Math.min(cap, p.tubes[c].length), y = y0 + pad + r + c * stp;
+      panel(g, x0, y0, w, h, 1); if (sh) stars(g, me, x0 + w / 2, y0 + 15 * u, 8.5 * u, 22 * u);
+      for (let c = 0; c < CONFIG.colors; c++) { const n = Math.min(cap, p.tubes[c].length), y = y0 + sh + pad + r + c * stp;
         if (n === cap - 1) { g.beginFill(BALL_COLS[c].hex, 0.22); g.drawRoundedRect(x0 + 2 * u, y - r - 1.5 * u, w - 4 * u, 2 * r + 3 * u, r); g.endFill(); }   // one to go: the whole row lights
         for (let k = 0; k < cap; k++) { const x = x0 + pad + r + k * stp;
           if (k < n) { g.beginFill(INKN, 1); g.drawCircle(x, y, r); g.endFill(); g.beginFill(BALL_COLS[c].hex, 1); g.drawCircle(x, y, r - 1.6 * u); g.endFill(); }
-          else { g.beginFill(INKN, 0.13); g.drawCircle(x, y, r * 0.62); g.endFill(); } } }
+          else { g.beginFill(k ? INKN : BALL_COLS[c].hex, k ? 0.13 : 0.5); g.drawCircle(x, y, r * 0.62); g.endFill(); } } }   // the first empty dot is tinted, so an empty row still says which colour it is
     }
     if (me >= 0 && ui && ui.nozzle && st.vp[me].out > 0.6) { // the ball my nozzle would take: a thin ring, grey when that tube is full
       const p = V.players[me]; let cb = p.target >= 0 ? V.balls[p.target] : null;
@@ -608,7 +622,7 @@ const VIEW = (() => {
       g3.beginFill(INKN, 0.22 * ease); g3.drawRoundedRect(px + 2 * u, py + 5 * u, pw, ph, 18 * u); g3.endFill();
       g3.lineStyle({ width: 2.5 * u, color: INKN, alpha: ease }); g3.beginFill(0xfffaf0, ease); g3.drawRoundedRect(px, py, pw, ph, 18 * u); g3.endFill(); g3.lineStyle(0);
       txt('wint', isMe ? 'You win!' : nameOf(wn.who) + ' wins!', pc, py + 25 * u, 22 * u * (1 + (1 - ease) * 0.3), { alpha: ease });
-      for (let k = 0; k < CONFIG.tubeCap; k++) { const bt = clamp((wn.t - 0.18 - k * 0.09) / 0.16, 0, 1); if (bt <= 0) continue; const pop = 1 + Math.sin(bt * Math.PI) * 0.35; ballAt(lay.top, wn.color, 'plain', -1, pc + (k - 2) * 30 * u, py + 61 * u - Math.sin(bt * Math.PI) * 8 * u, 12 * u * pop); }
+      for (let k = 0; k < CONFIG.tubeCap; k++) { const bt = clamp((wn.t - 0.18 - k * 0.09) / 0.16, 0, 1); if (bt <= 0) continue; const pop = 1 + Math.sin(bt * Math.PI) * 0.35; ballAt(lay.top, wn.color, 'plain', -1, pc + (k - (CONFIG.tubeCap - 1) / 2) * 30 * u, py + 61 * u - Math.sin(bt * Math.PI) * 8 * u, 12 * u * pop); }
     }
     endFrame();
   }
@@ -710,6 +724,8 @@ const VIEW = (() => {
     }
     if (st.hint && CONFIG.nozzleGauge && L.portrait) { // new feel: beside the dot counter, never over it, and never at the same time as a hit message
       if (!st.hits.length) { const gw = 104 * u, w = Math.min(W - gw - 8, (st.hint.length * 6.4 + 26) * u), x0 = hs > 0 ? gw : 8, x = x0 + (W - gw - 8 - w) / 2, y = Math.min(L.cy + L.R + 4 * u, L.P[me].y - 172 * L.P[me].s - 30 * u); panel(g3, x, y, w, 24 * u, 0.95); txt('hint', st.hint, x + w / 2, y + 12 * u, Math.min(11.5 * u, (w - 14 * u) / (st.hint.length * 0.53))); }
+    } else if (st.hint && !L.land && !L.portrait && W / 2 - 160 * L.P[me].s > 230 * u) { // a wide screen has empty table beside my tray: say it there, not over the balls
+      const q = Math.min(u, (W / 2 - 160 * L.P[me].s) / (st.hint.length * 6.6 + 30)), w = (st.hint.length * 6.6 + 30) * q, x = clamp(hs > 0 ? L.P[me].x + 140 * L.P[me].s : L.P[me].x - 140 * L.P[me].s - w, 8, W - w - 8), y = L.P[me].y - 70 * L.P[me].s; panel(g3, x, y, w, 24 * q, 0.95); txt('hint', st.hint, x + w / 2, y + 12 * q, 11.5 * q);
     } else if (st.hint) { const w = Math.min(W - 16, (st.hint.length * 6.6 + 30) * u), x = L.land ? clamp(L.P[me].x - 40 * u * hs - w / 2, 8, W - w - 8) : clamp(Math.min(L.cx - w / 2, mc && Ld ? mc.x - 14 * u - w : 1e9), 8, W - w - 8), y = L.land ? L.P[me].y - 150 * L.P[me].s - 34 * u : Math.min(L.cy + L.R - 16 * u, L.P[me].y - 172 * L.P[me].s - 48 * u); panel(g3, x, y, w, 24 * u, 0.95); txt('hint', st.hint, x + w / 2, y + 12 * u, 11.5 * u); }
   }
 
